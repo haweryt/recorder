@@ -41,12 +41,14 @@ let settings = loadSettings();
 // Ссылка-приглашение: …/#pair=<адрес приёмника>|<код>. Фрагмент после # не
 // уходит на сервер, его видит только этот браузер.
 function readPairing() {
-  const m = location.hash.match(/^#pair=([^|]+)\|(.+)$/);
+  // …/#pair=<адрес приёмника>|<код>[|<имя в расшифровке>]
+  const m = location.hash.match(/^#pair=([^|]+)\|([^|]+)(?:\|(.+))?$/);
   if (!m) return;
   history.replaceState(null, '', location.pathname + location.search);
   try {
     settings.receiverUrl = decodeURIComponent(m[1]);
     settings.token = decodeURIComponent(m[2]);
+    if (m[3]) settings.speaker = decodeURIComponent(m[3]).trim().slice(0, 40);
   } catch {
     showToast('Ссылка-приглашение повреждена (обрезалась при копировании?). Попросите прислать её заново.');
     return;
