@@ -1,0 +1,11 @@
+{
+  "name": "Рекордер",
+  "short_name": "Рекордер",
+  "description": "Запись экрана и звука по раздельным дорожкам",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#111827",
+  "theme_color": "#111827",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
