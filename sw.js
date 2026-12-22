@@ -1,7 +1,7 @@
 // Офлайн-оболочка: сначала сеть (всегда свежий код), при её отсутствии кэш.
-const CACHE = 'recorder-v2';
+const CACHE = 'recorder-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'session.js', 'store.js', 'opfs-worker.js',
-  'meters.js', 'uploader.js', 'textclean.js', 'transcriber.js', 'asr-worker.js', 'vendor/transformers.min.js',
+  'meters.js', 'uploader.js', 'textclean.js', 'transcriber.js', 'mp4.js', 'vendor/mediabunny.min.js', 'asr-worker.js', 'vendor/transformers.min.js',
   'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {

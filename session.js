@@ -128,7 +128,7 @@ export class Session extends EventTarget {
     const q = QUALITY[this.opts.quality] || QUALITY.normal;
     this.meta = {
       app: 'recorder',
-      version: 1,
+      version: 2, // 2: offsetMs видео по моменту вызова start(), а не по событию onstart
       id: this.id,
       title: this.opts.title || '',
       language: this.opts.language || 'auto',
@@ -227,8 +227,12 @@ export class Session extends EventTarget {
         resolve();
       };
     });
+    const called = this.mediaMs();
     rec.start(SLICE_MS);
     await started;
+    // Картинка пишется с момента вызова, а onstart у видео приходит на 0,2–0,5 с позже,
+    // когда поднимется кодировщик. По нему звук опережал бы картинку.
+    if (kind === 'video') t.offsetMs = Math.round(called);
     if (this.paused && rec.state === 'recording') rec.pause();
     this.tracks.push(t);
     this.meta.tracks.push({ kind, file, mime: t.mime, offsetMs: t.offsetMs, label: t.label });

@@ -42,7 +42,8 @@ let settings = loadSettings();
 // уходит на сервер, его видит только этот браузер.
 function readPairing() {
   // …/#pair=<адрес приёмника>|<код>[|<имя в расшифровке>]
-  const m = location.hash.match(/^#pair=([^|]+)\|([^|]+)(?:\|(.+))?$/);
+  // macOS `open` и некоторые мессенджеры кодируют | как %7C
+  const m = location.hash.replace(/%7C/gi, '|').match(/^#pair=([^|]+)\|([^|]+)(?:\|(.+))?$/);
   if (!m) return;
   history.replaceState(null, '', location.pathname + location.search);
   try {
@@ -463,6 +464,7 @@ async function act(what, r, node) {
     return refreshLibrary();
   }
   if (what === 'save') return saveToFolder(r, msg);
+  if (what === 'mp4') return saveMp4(r);
   if (what === 'send') return sendToMac(r, node);
   if (what === 'asr') return transcribeLocal(r);
   if (what === 'local') return downloadLocal(r, msg);
@@ -581,6 +583,51 @@ async function downloadFromMac(r, what) {
     setJob(r.id);
     const node = recNode(r.id);
     if (node) node.querySelector('.rec-msg').textContent = `Не скачалось: ${e.message}. Нажмите ещё раз.`;
+  }
+}
+
+// Один файл для просмотра в любом плеере. Собирается здесь, Мак не нужен.
+async function saveMp4(r) {
+  const key = `mp4:${r.id}`;
+  if (jobs.has(key)) return;
+  const hasVideo = (r.meta.tracks || []).some((t) => t.kind === 'video');
+  const name = `${exportName(r.meta)}${hasVideo ? '.mp4' : '.m4a'}`;
+  const say = (text) => {
+    const node = recNode(r.id);
+    if (node) node.querySelector('.rec-msg').textContent = text;
+  };
+  // окно «Сохранить как» открывается первым: браузер разрешает его только сразу после нажатия
+  let writable = null;
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [hasVideo ? { description: 'Видео MP4', accept: { 'video/mp4': ['.mp4'] } }
+          : { description: 'Звук M4A', accept: { 'audio/mp4': ['.m4a'] } }],
+      });
+      writable = await h.createWritable();
+    } catch (e) {
+      if (e && e.name === 'AbortError') return; // окно закрыли
+    }
+  }
+  jobs.set(key, true);
+  setJob(r.id, `Собираю ${name}…`, 0);
+  try {
+    const { buildMp4 } = await import('./mp4.js');
+    const blob = await buildMp4({
+      meta: r.meta,
+      files: await store.files(r.id),
+      writable,
+      onProgress: (done, total) => setJob(r.id, `Собираю ${name}: ${fmtTime(done * 1000)}${total ? ` из ${fmtTime(total * 1000)}` : ''}`, total ? done / total : null),
+    });
+    if (blob) saveBlob(blob, name);
+    setJob(r.id);
+    say(`Сохранено: ${name}`);
+  } catch (e) {
+    setJob(r.id);
+    say(`Не собралось: ${e.message}. Запись цела, её можно сохранить кнопкой «Исходные дорожки».`);
+  } finally {
+    jobs.delete(key);
   }
 }
 
@@ -790,6 +837,7 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => {
 
 $('#lang').value = settings.language;
 readPairing();
+window.addEventListener('hashchange', readPairing);
 checkSupport();
 listMics();
 refreshLibrary();
