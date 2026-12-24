@@ -880,6 +880,7 @@ const mac = () => (paired() ? new Receiver(settings.receiverUrl, settings.token)
 const board = new Board(mac);
 const todo = new Todo({
   root: $('#todo'),
+  dialog: $('#task'),
   count: $('#todoCount'),
   board,
   connected: paired,

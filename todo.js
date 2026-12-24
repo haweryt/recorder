@@ -1,19 +1,36 @@
-// Вкладка «Дела»: завести строку, поставить галочку, ответить, передать ход.
-import { h, linked, when } from './dom.js';
-import { OTHERS } from './board.js';
+// Вкладка «Дела»: простой канбан. Завёл карточку, перетащил мышкой, клик открывает её целиком.
+import { closeOutside, h, linked, when } from './dom.js';
+import { COLS } from './board.js';
 
 const MAX = 4000;
 const NOTES = 'recorder.notes';
 
+// Перерисовать, не сбив курсор и набранный текст.
+function paint(root, nodes) {
+  const a = document.activeElement;
+  const key = a && root.contains(a) ? a.dataset.key : null;
+  const sel = key && 'selectionStart' in a ? [a.selectionStart, a.selectionEnd] : null;
+  root.replaceChildren(...nodes.flat().filter(Boolean));
+  const el = key && [...root.querySelectorAll('[data-key]')].find((x) => x.dataset.key === key);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  if (sel && sel[0] !== null && el.setSelectionRange) el.setSelectionRange(...sel);
+}
+
 export class Todo {
   // me/setMe: кто сидит за этим браузером; openSettings: показать настройки
-  constructor({ root, count, board, connected, me, setMe, openSettings }) {
-    Object.assign(this, { root, count, board, connected, me, setMe, openSettings });
-    this.open = null; // раскрытое дело
+  constructor({ root, dialog, count, board, connected, me, setMe, openSettings }) {
+    Object.assign(this, { root, dialog, count, board, connected, me, setMe, openSettings });
+    this.open = null; // открытая карточка
+    this.edit = null; // в какой правят текст
+    this.from = new Map(); // карточка -> текст, с которого начали правку
+    this.drag = null; // какую держат мышкой
+    this.mark = h('div', { className: 'drop-line' }); // куда ляжет
     this.drafts = new Map(); // недописанное: ключ поля -> текст (список перерисовывается сам)
     this.to = null; // кому новое дело
     this.toFor = null; // при каком имени это выбрано
-    this.doneOpen = false;
+    dialog.addEventListener('close', () => { this.open = null; this.edit = null; this.draw(); });
+    closeOutside(dialog);
     board.addEventListener('change', () => this.draw());
     board.addEventListener('rejected', (e) => {
       const { error, op } = e.detail;
@@ -47,19 +64,32 @@ export class Todo {
     return this.board.state.people || [];
   }
 
-  // Перерисовать, не сбив курсор и набранный текст.
   draw() {
-    const a = document.activeElement;
-    const key = a && this.root.contains(a) ? a.dataset.key : null;
-    const sel = key && 'selectionStart' in a ? [a.selectionStart, a.selectionEnd] : null;
-    this.root.replaceChildren(...this.view().filter(Boolean));
-    if (key) {
-      const el = [...this.root.querySelectorAll('[data-key]')].find((x) => x.dataset.key === key);
-      if (el) {
-        el.focus({ preventScroll: true });
-        if (sel && sel[0] !== null && el.setSelectionRange) el.setSelectionRange(...sel);
-      }
+    if (this.drag) return; // карточку держат мышкой: перерисуем, когда отпустят
+    const me = this.me();
+    const live = me && this.connected() && this.people().length > 0;
+    const items = live ? this.board.items() : [];
+    const x = items.find((i) => i.id === this.open);
+    if (live && this.rescue(items)) return; // перерисовала сама
+    if (x && this.board.fresh(x, me) && document.visibilityState === 'visible') this.board.markSeen(x);
+    paint(this.root, this.view());
+    if (x) {
+      paint(this.dialog, this.card(x));
+      if (!this.dialog.open) this.dialog.showModal();
+    } else if (this.dialog.open) this.dialog.close(); // удалили или сменили человека
+  }
+
+  // Карточку удалили, а в ней осталось недописанное: текст человека не выбрасываем.
+  rescue(items) {
+    const lost = [];
+    for (const [key, text] of this.drafts) {
+      const id = key.slice(3);
+      if (key === 'new' || items.some((x) => x.id === id)) continue;
+      this.drafts.delete(key);
+      if (text.trim() && !(key.startsWith('ed:') && text === this.from.get(id))) lost.push(`Карточку удалили, а ты не дописал: ${text.trim()}`);
     }
+    if (lost.length) this.setNotes([...this.notes, ...lost]);
+    return lost.length > 0;
   }
 
   banner() {
@@ -72,7 +102,7 @@ export class Todo {
     if (p === 'off') {
       out.push(box('warn', waiting
         ? `Мак сейчас не отвечает. Написанное сохранено здесь (${waiting}) и уйдёт само, когда он включится.`
-        : 'Мак сейчас не отвечает. Видно то, что было в последний раз. Писать можно как обычно, всё уйдёт само, когда он включится.'));
+        : this.people().length ? 'Мак сейчас не отвечает. Видно то, что было в последний раз. Писать можно как обычно, всё уйдёт само, когда он включится.' : 'Мак сейчас не отвечает.'));
     } else if (p === 'code') {
       out.push(box('error', 'Мак не принял код доступа. ', h('button', { type: 'button', className: 'link', onclick: this.openSettings }, 'Открыть настройки')));
     } else if (p === 'old') {
@@ -100,22 +130,13 @@ export class Todo {
         h('div', { className: 'row' }, people.map((p) => h('button', { type: 'button', 'data-me': p.name, onclick: () => { this.setMe(p.name); this.draw(); } }, p.name))))];
     }
     const items = this.board.items();
-    const byNew = (a, b) => b.upd.localeCompare(a.upd);
-    const open = items.filter((x) => !x.done).sort(byNew);
-    const done = items.filter((x) => x.done).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
-    const mine = open.filter((x) => x.who === me);
-    this.count.textContent = mine.length;
-    this.count.hidden = !mine.length;
-    const group = (title, list, none) => h('section', { className: 'card grp' },
-      h('h2', {}, title, ' ', h('small', {}, list.length || none)), list.map((x) => this.item(x, me)));
+    const mine = items.filter((x) => x.who === me && (x.col === 'todo' || x.col === 'doing')).length;
+    this.count.textContent = mine;
+    this.count.hidden = !mine;
     return [
       ...this.banner(),
       this.addForm(people, me),
-      group('За тобой', mine, 'ничего'),
-      ...people.filter((p) => p.name !== me).map((p) => group(`За ${p.ins}`, open.filter((x) => x.who === p.name), 'ничего')),
-      group('Ждём людей', open.filter((x) => x.who === OTHERS), 'никого'),
-      done.length > 0 && h('details', { className: 'card grp', open: this.doneOpen, ontoggle: (e) => { this.doneOpen = e.target.open; } },
-        h('summary', {}, 'Сделано ', h('small', {}, Math.max(done.length, this.board.state.doneTotal || 0))), done.map((x) => this.item(x, me))),
+      h('div', { className: 'kanban' }, COLS.map(([col, title]) => this.column(col, title, items.filter((x) => x.col === col), me))),
       h('p', { className: 'muted small me' }, `Ты здесь: ${me}. `,
         h('button', { type: 'button', className: 'link small', onclick: () => { this.setMe(''); this.draw(); } }, 'Сменить')),
     ];
@@ -168,41 +189,116 @@ export class Todo {
       h('button', { className: 'primary', 'data-key': 'add' }, 'Добавить'));
   }
 
-  item(x, me) {
-    const open = this.open === x.id;
-    const last = x.msgs[x.msgs.length - 1];
-    const fresh = this.board.fresh(x, me);
-    if (open && fresh && !this.root.hidden && document.visibilityState === 'visible') this.board.markSeen(x);
-    const toggle = (e) => {
-      if (e.target.closest('a, input') || String(getSelection())) return;
-      this.open = open ? null : x.id;
-      this.draw();
+  column(col, title, list, me) {
+    const total = col === 'done' ? Math.max(list.length, this.board.state.doneTotal || 0) : list.length;
+    // перед какой карточкой ляжет то, что держат; в «Готово» всегда наверх
+    const next = (e) => {
+      const tiles = [...e.currentTarget.querySelectorAll('.tile')].filter((t) => t.dataset.item !== this.drag);
+      if (col === 'done') return tiles[0] || null;
+      return tiles.find((t) => { const r = t.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; }) || null;
     };
-    return h('div', { className: `t${x.done ? ' done' : ''}`, 'data-item': x.id },
-      h('div', { className: 't-row', onclick: toggle },
-        h('input', { type: 'checkbox', checked: x.done, 'aria-label': 'Сделано', 'data-key': `done:${x.id}`, onchange: (e) => this.act({ op: 'done', item: x.id, done: e.target.checked }) }),
-        h('div', { className: 't-body' },
-          h('div', {
-            className: 't-title', role: 'button', tabIndex: 0, 'aria-expanded': String(open), 'data-key': `open:${x.id}`,
-            onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(e); } },
-          }, linked(x.text)),
-          !open && last && h('div', { className: 't-last' }, `${last.by}: ${last.text}`)),
-        h('div', { className: 't-when' }, fresh && !open && h('i', { className: 'dot', title: 'Новое' }), x.waiting && this.board.problem === 'off' ? 'ждёт Мак' : when(x.upd))),
-      open && this.thread(x));
+    return h('section', {
+      className: 'col', 'data-col': col, 'aria-label': title,
+      ondragover: (e) => {
+        if (!this.drag) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        e.currentTarget.insertBefore(this.mark, next(e));
+      },
+      ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) this.mark.remove(); },
+      ondrop: (e) => {
+        if (!this.drag) return;
+        e.preventDefault();
+        const before = next(e);
+        const id = this.drag;
+        this.drag = null;
+        this.mark.remove();
+        this.move(id, col, before && before.dataset.item);
+      },
+    }, h('h2', {}, title, ' ', h('small', {}, total || '')), list.map((x) => this.tile(x, me)));
   }
 
-  thread(x) {
-    const wait = h('span', { className: 'wait' }, ' уйдёт, когда Мак включится');
-    const show = this.board.problem === 'off';
-    const names = [...this.people().map((p) => [p.name, p.name]), [OTHERS, 'ждём людей']];
-    return h('div', { className: 'th' },
-      h('div', { className: 'muted small' }, `Завёл ${x.by}, ${when(x.at)}`, x.done && x.doneAt ? `. Сделано ${when(x.doneAt)}` : ''),
-      x.msgs.map((m) => h('div', { className: 'msg' }, h('b', {}, m.by), h('time', {}, when(m.at)), m.waiting && show && wait.cloneNode(true), h('div', { className: 'msg-text' }, linked(m.text)))),
+  move(id, col, before) {
+    const items = this.board.items();
+    const own = items.filter((x) => x.col === col);
+    const at = own.findIndex((x) => x.id === id);
+    const stays = at >= 0 && ((own[at + 1] && own[at + 1].id) || null) === before;
+    if (stays || !items.some((x) => x.id === id)) this.draw();
+    else this.act({ op: 'move', item: id, col, before });
+  }
+
+  tile(x, me) {
+    const show = () => { this.open = x.id; this.draw(); };
+    return h('article', {
+      className: `tile${x.who === me ? ' mine' : ''}`, 'data-item': x.id, 'data-key': `open:${x.id}`, draggable: true, tabIndex: 0, role: 'button',
+      onclick: (e) => { if (!e.target.closest('a')) show(); },
+      onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); show(); } },
+      ondragstart: (e) => {
+        const el = e.currentTarget;
+        this.drag = x.id;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', x.text);
+        requestAnimationFrame(() => el.classList.add('held')); // не сразу, иначе и под мышкой будет бледная
+      },
+      ondragend: () => { this.drag = null; this.mark.remove(); this.draw(); },
+    },
+    h('div', { className: 't-title' }, linked(x.text)),
+    h('div', { className: 't-foot' },
+      h('span', { className: 'who' }, x.who),
+      x.msgs.length > 0 && h('span', { title: 'Ответы' }, `💬 ${x.msgs.length}`),
+      h('span', { className: 't-when' }, this.board.fresh(x, me) && h('i', { className: 'dot', title: 'Новое' }),
+        x.waiting && this.board.problem === 'off' ? 'ждёт Мак' : when(x.upd))));
+  }
+
+  // Карточка целиком: кому, где, разговор, правка.
+  card(x) {
+    const off = this.board.problem === 'off';
+    const pick = (label, list, now, act) => h('div', { className: 'pick' }, h('span', {}, label), list.map(([v, text]) => h('button', {
+      type: 'button', className: `small ${v === now ? 'primary' : 'ghost'}`, 'aria-pressed': String(v === now), 'data-key': `${label}:${v}`,
+      onclick: () => v !== now && act(v),
+    }, text)));
+    const top = (col) => (this.board.items().find((i) => i.col === col) || { id: null }).id;
+    const ed = `ed:${x.id}`;
+    const save = (e) => {
+      e.preventDefault();
+      const text = (this.drafts.get(ed) || '').trim();
+      const from = this.from.get(x.id);
+      if (!text) return;
+      if (text !== from && text !== x.text && x.text !== from
+        && !confirm(`Пока ты правил, текст уже поменяли: «${x.text}». Заменить твоим?`)) return;
+      this.edit = null;
+      if (text !== from && text !== x.text) return this.send(ed, { op: 'edit', item: x.id });
+      this.drafts.delete(ed);
+      this.draw();
+    };
+    return [
+      h('div', { className: 'dlg-head' }, h('span', { className: 'muted small' }, `Завёл ${x.by}, ${when(x.at)}`),
+        h('button', { type: 'button', className: 'ghost small', onclick: () => this.dialog.close() }, 'Закрыть')),
+      this.edit === x.id
+        ? h('form', { className: 'reply', onsubmit: save }, this.field(ed, 'Что сделать'), h('button', { className: 'primary' }, 'Сохранить'))
+        : h('div', { className: 'c-title' }, linked(x.text)),
+      pick('На ком', this.people().map((p) => [p.name, p.name]), x.who, (who) => this.act({ op: 'who', item: x.id, who })),
+      pick('Где', COLS, x.col, (col) => this.act({ op: 'move', item: x.id, col, before: top(col) })),
+      x.msgs.map((m) => h('div', { className: 'msg' }, h('b', {}, m.by), h('time', {}, when(m.at)),
+        m.waiting && off && h('span', { className: 'wait' }, ' уйдёт, когда Мак включится'), h('div', { className: 'msg-text' }, linked(m.text)))),
       h('form', { className: 'reply', onsubmit: (e) => { e.preventDefault(); this.send(`re:${x.id}`, { op: 'msg', item: x.id }); } },
-        this.field(`re:${x.id}`, 'Ответить'), h('button', { className: 'primary', 'data-key': `send:${x.id}` }, 'Отправить')),
-      !x.done && h('div', { className: 'move' }, 'Чей ход:', names.map(([who, label]) => h('button', {
-        type: 'button', className: `small ${x.who === who ? 'primary' : 'ghost'}`, 'aria-pressed': String(x.who === who), 'data-key': `who:${x.id}:${who}`,
-        onclick: () => x.who !== who && this.act({ op: 'who', item: x.id, who }),
-      }, label))));
+        this.field(`re:${x.id}`, 'Ответить'), h('button', { className: 'primary' }, 'Отправить')),
+      h('div', { className: 'pick' },
+        h('button', { type: 'button', className: 'link small', onclick: () => {
+          this.edit = x.id;
+          if ((this.drafts.get(ed) ?? this.from.get(x.id)) === this.from.get(x.id)) { // недоправленное с прошлого раза оставляем
+            this.from.set(x.id, x.text);
+            this.drafts.set(ed, x.text);
+          }
+          this.draw();
+          this.dialog.querySelector(`[data-key="${ed}"]`).focus();
+        } }, 'Изменить текст'),
+        h('button', { type: 'button', className: 'link small danger-text', onclick: () => {
+          if (!confirm(`Удалить «${x.text.slice(0, 80)}»?`)) return;
+          this.drafts.delete(ed);
+          this.drafts.delete(`re:${x.id}`);
+          this.act({ op: 'del', item: x.id });
+        } }, 'Удалить')),
+    ];
   }
 }

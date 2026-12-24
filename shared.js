@@ -1,5 +1,5 @@
 // Вкладка «Записи», верхняя часть: всё, что прислали на Мак оба. Видео играет прямо здесь.
-import { h, when } from './dom.js';
+import { closeOutside, h, when } from './dom.js';
 
 const CACHE = 'recorder.shared';
 const BUSY = { receiving: 'ещё отправляется', queued: 'в очереди на обработку', processing: 'Мак обрабатывает' };
@@ -18,7 +18,7 @@ export class Shared {
     this.problem = '';
     this.loading = null;
     dialog.addEventListener('close', () => dialog.replaceChildren()); // закрыли: видео не играет дальше
-    dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+    closeOutside(dialog);
   }
 
   get list() {

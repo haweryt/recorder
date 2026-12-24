@@ -13,6 +13,14 @@ export function h(tag, props = {}, ...kids) {
   return el;
 }
 
+// Нажали мимо окна: закрыть. Поля самого окна не «мимо», и выделение, начатое внутри, тоже.
+export function closeOutside(dialog) {
+  dialog.addEventListener('pointerdown', (e) => {
+    const r = dialog.getBoundingClientRect();
+    if (e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dialog.close();
+  });
+}
+
 // Текст с нажимаемыми ссылками: [строка | {href, text}]. Только http(s).
 export function splitLinks(text) {
   const out = [];

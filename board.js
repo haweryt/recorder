@@ -3,8 +3,8 @@
 // поэтому повторная отправка ничего не удваивает.
 import { isoLocal } from './session.js';
 
-export const OTHERS = '*'; // ход за людьми снаружи
-const CACHE = 'recorder.board';
+export const COLS = [['todo', 'Сделать'], ['doing', 'В работе'], ['wait', 'Ждём'], ['done', 'Готово']];
+const CACHE = 'recorder.kanban';
 const QUEUE = 'recorder.ops';
 const SEEN = 'recorder.seen';
 const BATCH = 100;
@@ -16,11 +16,11 @@ export function newId() {
 
 // Список с Мака плюс ещё не отправленные действия. Уже учтённое Маком второй раз не добавляется.
 export function applyOps(items, ops) {
-  const out = items.map((x) => ({ ...x, msgs: [...x.msgs] }));
+  let out = items.map((x) => ({ ...x, msgs: [...x.msgs] }));
   for (const op of ops) {
     if (op.op === 'add') {
       if (!out.some((x) => x.id === op.id)) {
-        out.push({ id: op.id, text: op.text, who: op.who, by: op.by, at: op.at, upd: op.at, updBy: op.by, done: false, msgs: [], waiting: true });
+        out.unshift({ id: op.id, text: op.text, who: op.who, by: op.by, at: op.at, upd: op.at, updBy: op.by, col: COLS[0][0], msgs: [], waiting: true });
       }
       continue;
     }
@@ -30,9 +30,16 @@ export function applyOps(items, ops) {
       if (it.msgs.some((m) => m.id === op.id)) continue;
       it.msgs.push({ id: op.id, by: op.by, at: op.at, text: op.text, waiting: true });
     } else if (op.op === 'who') it.who = op.who;
-    else if (op.op === 'done') {
-      it.done = op.done;
-      it.doneAt = op.done ? op.at : null;
+    else if (op.op === 'edit') it.text = op.text;
+    else if (op.op === 'del') {
+      out = out.filter((x) => x !== it);
+      continue;
+    } else if (op.op === 'move') { // порядок на доске это порядок в списке; соседа уже нет: наверх
+      out = out.filter((x) => x !== it);
+      const to = out.findIndex((x) => x.id === op.before);
+      out.splice(to >= 0 ? to : op.before ? 0 : out.length, 0, it);
+      if (it.col === op.col) continue;
+      it.col = op.col;
     }
     it.upd = op.at;
     it.updBy = op.by;

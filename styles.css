@@ -132,7 +132,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.danger { background: var(--rec); border-color: var(--rec); color: #fff; }
 button.ghost { background: transparent; }
 button.link { border: 0; background: none; color: var(--accent); padding: 0; text-align: left; }
-.danger-text { color: var(--rec); }
+.danger-text, button.link.danger-text { color: var(--rec); }
 
 .seg { justify-self: start; max-width: 100%; display: inline-flex; border: 1px solid var(--line); border-radius: 12px; padding: 3px; gap: 3px; background: var(--bg); }
 .seg label { position: relative; }
@@ -199,26 +199,34 @@ a { color: var(--accent); }
 .add { padding: 12px 14px; display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: start; }
 .add .seg span { padding: 6px 12px; }
 .grp { padding: 0; overflow: hidden; }
-.grp > h2, .grp > summary { font-size: 14px; font-weight: 650; padding: 13px 18px; margin: 0; }
-.grp > summary { cursor: pointer; color: var(--muted); }
-.grp h2 small, .grp summary small { color: var(--muted); font-weight: 500; font-size: 13px; margin-left: 3px; }
+.grp > h2 { font-size: 14px; font-weight: 650; padding: 13px 18px; margin: 0; }
+.grp h2 small { color: var(--muted); font-weight: 500; font-size: 13px; margin-left: 3px; }
 .grp .empty { padding: 0 18px 14px; margin: 0; }
-.t { border-top: 1px solid var(--line); }
-.t-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 12px; padding: 12px 18px; align-items: start; cursor: pointer; }
-.t-row:hover { background: color-mix(in srgb, var(--bg) 55%, transparent); }
-.t-row input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--ok); cursor: pointer; }
-.t-title { font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
-.t-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-.t-last { color: var(--muted); font-size: 13px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.t-when { color: var(--muted); font-size: 13px; white-space: nowrap; display: flex; gap: 7px; align-items: center; padding-top: 1px; }
+body:has(#todo:not([hidden])) main { max-width: 1240px; }
+.kanban { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.col { background: color-mix(in srgb, var(--line) 45%, transparent); border-radius: var(--radius); padding: 10px; min-height: 50vh; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; }
+.col h2 { font-size: 14px; font-weight: 650; margin: 2px 4px; }
+.col h2 small { color: var(--muted); font-weight: 500; font-size: 13px; margin-left: 3px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; cursor: grab; }
+.tile:hover { border-color: var(--accent); }
+.tile:focus-visible { outline: 2px solid var(--accent); }
+.tile a { -webkit-user-drag: none; } /* за ссылку тянется карточка, а не ссылка */
+.held { opacity: .35; }
+.drop-line { height: 3px; margin: -5.5px 4px; border-radius: 2px; background: var(--accent); }
+.t-title { font-weight: 550; font-size: 14.5px; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7; overflow: hidden; }
+[data-col=done] .t-title { color: var(--muted); font-weight: 500; }
+.t-foot { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 12.5px; }
+.t-when { margin-left: auto; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+.who { border-radius: 6px; padding: 1px 7px; background: var(--bg); font-weight: 600; }
+.mine .who { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.done .t-title { font-weight: 500; color: var(--muted); text-decoration: line-through; }
-.th { padding: 0 18px 16px 52px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.viewer.task { width: min(620px, 94vw); }
+.c-title { font-weight: 650; font-size: 17px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .msg { font-size: 14px; }
 .msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg time { color: var(--muted); font-size: 12.5px; margin-left: 6px; }
 .reply { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start; }
-.move { display: flex; gap: 6px 8px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.pick { display: flex; gap: 6px 8px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
 .wait { color: var(--warn-ink); font-size: 12.5px; }
 .me { margin: 0; text-align: center; }
 .alert .link { text-decoration: underline; color: inherit; }
@@ -233,6 +241,7 @@ a { color: var(--accent); }
 .viewer .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 14px; }
 .dlg-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 
+@media (max-width: 960px) { .kanban { grid-template-columns: repeat(2, minmax(0, 1fr)); } .col { min-height: 120px; } }
 @media (max-width: 720px) {
   .top { padding: 10px 14px; flex-wrap: wrap; gap: 8px; }
   .tabs { order: 3; width: 100%; }
@@ -243,7 +252,7 @@ a { color: var(--accent); }
   .add { grid-template-columns: 1fr auto; }
   .add textarea { grid-column: 1 / -1; }
   input, select, textarea { font-size: 16px; } /* мельче 16 iPhone приближает страницу при вводе */
-  .t-row { padding: 12px 14px; }
-  .th { padding: 0 14px 14px; }
+  .kanban { grid-template-columns: minmax(0, 1fr); }
+  .col { min-height: 0; }
   .sent { grid-template-columns: minmax(0, 1fr); }
 }
