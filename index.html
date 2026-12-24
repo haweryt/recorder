@@ -14,6 +14,11 @@
 <body>
   <header class="top">
     <div class="brand"><img src="icon.svg" alt="" width="26" height="26"><span>Рекордер</span></div>
+    <nav class="tabs" role="tablist" aria-label="Разделы">
+      <button type="button" role="tab" data-tab="rec">Запись<i id="recDot" class="rec-on" hidden></i></button>
+      <button type="button" role="tab" data-tab="todo">Дела<span id="todoCount" class="count" hidden></span></button>
+      <button type="button" role="tab" data-tab="lib">Записи</button>
+    </nav>
     <div class="top-actions">
       <span id="storageInfo" class="muted small"></span>
       <button id="settingsBtn" class="ghost" type="button">Настройки</button>
@@ -22,14 +27,18 @@
 
   <main>
     <section id="unsupported" class="card alert error" hidden></section>
+    <button id="recWarn" class="alert error rec-warn" type="button" hidden></button>
 
+    <div class="panel" data-panel="todo" id="todo" hidden></div>
+
+    <div class="panel" data-panel="rec">
     <section id="setup" class="card">
       <h1>Новая запись</h1>
 
       <div class="field">
         <span class="label">Что записываем</span>
         <div class="seg" role="radiogroup" aria-label="Что записываем">
-          <label><input type="radio" name="mode" value="screen" checked><span>Экран и звук</span></label>
+          <label><input type="radio" name="mode" value="screen" checked><span id="screenLabel">Экран и звук</span></label>
           <label><input type="radio" name="mode" value="audio"><span>Только микрофон</span></label>
         </div>
       </div>
@@ -39,7 +48,7 @@
         <div class="seg" role="radiogroup" aria-label="Источник картинки">
           <label><input type="radio" name="surface" value="monitor" checked><span>Весь экран</span></label>
           <label><input type="radio" name="surface" value="window"><span>Окно</span></label>
-          <label><input type="radio" name="surface" value="browser"><span>Вкладка браузера</span></label>
+          <label id="tabSurface"><input type="radio" name="surface" value="browser"><span>Вкладка браузера</span></label>
         </div>
         <p class="hint" id="surfaceHint"></p>
       </div>
@@ -103,14 +112,21 @@
       <p class="hint">Запись сохраняется на диск каждую секунду. Если браузер или компьютер выключится, записанное не пропадёт.</p>
     </section>
 
+    </div>
+
+    <div class="panel" data-panel="lib" hidden>
+    <div id="shared" class="panel"></div>
     <section class="card">
       <div class="lib-head">
-        <h2>Записи</h2>
+        <h2>На этом компьютере</h2>
         <button id="refreshBtn" class="ghost small" type="button">Обновить</button>
       </div>
       <div id="library" class="library"><p class="muted">Пока записей нет.</p></div>
     </section>
+    </div>
   </main>
+
+  <dialog id="viewer" class="viewer"></dialog>
 
   <dialog id="settings">
     <form method="dialog" id="settingsForm">

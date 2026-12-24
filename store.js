@@ -2,9 +2,10 @@
 // чтение, список и удаление прямо отсюда.
 
 const ROOT = 'recordings';
+const TEMP = 'downloads-tmp';
 const ID_RE = /^\d{8}-\d{6}-[a-z0-9]{4,12}$/;
 // файлы записи (их и только их принимает Мак); transcript.md из браузера сюда не входит
-const FILE_RE = /^(?:video\.webm|system\.webm|mic-\d{1,3}\.webm|meta\.json)$/;
+const FILE_RE = /^(?:video\.(?:webm|mp4)|system\.webm|mic-\d{1,3}\.webm|meta\.json)$/;
 export const LOCAL_TRANSCRIPT = 'transcript.md';
 
 export class Store {
@@ -90,6 +91,18 @@ export class Store {
     }
   }
 
+  // Раньше Safari не давал переименовать временный файл, и описание записи оставалось в нём.
+  async rescueMeta(rec) {
+    try {
+      const meta = JSON.parse(await this.readText(rec, 'meta.json.tmp'));
+      if (!meta || !Array.isArray(meta.tracks)) return null;
+      await this.writeMeta(rec, meta);
+      return meta;
+    } catch {
+      return null;
+    }
+  }
+
   // Файлы записи: дорожки по порядку, meta.json последним (он отправляется
   // последним, когда остальное уже на месте).
   async files(rec) {
@@ -99,7 +112,7 @@ export class Store {
       if (h.kind !== 'file' || !FILE_RE.test(name)) continue;
       out.push({ name, file: await h.getFile() });
     }
-    const rank = (n) => (n === 'meta.json' ? 2 : n === 'video.webm' ? 0 : 1);
+    const rank = (n) => (n === 'meta.json' ? 2 : n.startsWith('video.') ? 0 : 1);
     out.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
     return out;
   }
@@ -109,13 +122,33 @@ export class Store {
     const out = [];
     for await (const [name, h] of all.entries()) {
       if (h.kind !== 'directory' || !ID_RE.test(name)) continue;
+      const meta = (await this.readMeta(name)) || (await this.rescueMeta(name)) || { id: name, state: 'unknown', tracks: [] };
       const files = await this.files(name);
-      const meta = (await this.readMeta(name)) || { id: name, state: 'unknown', tracks: [] };
       const transcript = await this.has(name, LOCAL_TRANSCRIPT);
       out.push({ id: name, meta, files, transcript, size: files.reduce((s, f) => s + f.file.size, 0) });
     }
     out.sort((a, b) => b.id.localeCompare(a.id));
     return out;
+  }
+
+  // Временный файл на диске браузера для сборки перед скачиванием: {writable, file()}.
+  async temp() {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(TEMP, { create: true });
+    const h = await dir.getFileHandle(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, { create: true });
+    return { writable: await h.createWritable(), file: () => h.getFile() };
+  }
+
+  // Прошлые временные файлы: скачались давно, а этот список только занимает место.
+  async cleanTemp() {
+    try {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(TEMP);
+      const old = [];
+      for await (const name of dir.keys()) if (Date.now() - Number(name.split('-')[0]) > 6 * 3600_000) old.push(name);
+      for (const name of old) await dir.removeEntry(name).catch(() => {});
+    } catch {
+      /* папки ещё нет */
+    }
   }
 
   async remove(rec) {

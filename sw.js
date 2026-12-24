@@ -1,7 +1,7 @@
 // Офлайн-оболочка: сначала сеть (всегда свежий код), при её отсутствии кэш.
-const CACHE = 'recorder-v3';
+const CACHE = 'recorder-v4';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'session.js', 'store.js', 'opfs-worker.js',
-  'meters.js', 'uploader.js', 'textclean.js', 'transcriber.js', 'mp4.js', 'vendor/mediabunny.min.js', 'asr-worker.js', 'vendor/transformers.min.js',
+  'meters.js', 'uploader.js', 'dom.js', 'board.js', 'todo.js', 'shared.js', 'textclean.js', 'transcriber.js', 'mp4.js', 'vendor/mediabunny.min.js', 'asr-worker.js', 'vendor/transformers.min.js',
   'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
@@ -16,7 +16,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.includes('/api/')) return;
-  e.respondWith(fetch(e.request).then((r) => {
+  // no-cache: спросить у сервера, не новее ли там; иначе новая версия приходила бы с опозданием на 10 минут
+  e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((r) => {
     if (r.ok) {
       const copy = r.clone();
       caches.open(CACHE).then((c) => c.put(e.request, copy));

@@ -36,6 +36,51 @@ export class Receiver {
     return r.body;
   }
 
+  // Запрос с ясной причиной отказа: Мак недоступен, неверный код или приёмник ещё старый.
+  async ask(path, init = {}) {
+    const fail = (kind, text) => Object.assign(new Error(text), { kind });
+    let r;
+    try {
+      r = await this.api(path, { signal: AbortSignal.timeout(20_000), ...init });
+    } catch {
+      throw fail('off', 'Мак не отвечает');
+    }
+    if (r.status === 401) throw fail('code', 'неверный код доступа');
+    if (r.status === 404) throw fail('old', (r.body && r.body.error) || 'приёмник на Маке старый');
+    if (r.status >= 502 || !r.body) throw fail('off', 'Мак не отвечает');
+    if (!r.ok) throw new Error(r.body.error || `приёмник ответил ${r.status}`);
+    return r.body;
+  }
+
+  post(path, body) {
+    return this.ask(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  // Дела: send = {by, ops} отправляет действия, без него только список (rev: что уже есть здесь).
+  board(send, rev = -1) {
+    return send ? this.post('/api/board', send) : this.ask(`/api/board?rev=${rev}`);
+  }
+
+  async recordings() {
+    return (await this.ask('/api/recordings')).recordings;
+  }
+
+  // Адрес видео для плеера: временная ссылка без кода доступа.
+  async videoUrl(rec) {
+    return this.base + (await this.post(`/api/ticket/${rec}/video`, {})).path;
+  }
+
+  async text(rec) {
+    let r;
+    try {
+      r = await fetch(`${this.base}/api/result/${rec}/text`, { headers: { Authorization: `Bearer ${this.token}` }, cache: 'no-store' });
+    } catch {
+      throw new Error('Мак не отвечает');
+    }
+    if (!r.ok) throw new Error(r.status === 401 ? 'неверный код доступа' : `приёмник ответил ${r.status}`);
+    return r.text();
+  }
+
   async status(rec) {
     const r = await this.api(`/api/status/${rec}`);
     return r.ok ? r.body : null;

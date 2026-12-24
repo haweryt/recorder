@@ -1,13 +1,16 @@
 import { Store } from './store.js';
-import { Session } from './session.js';
+import { SAFARI, Session } from './session.js';
 import { Meter, Watch, toDb } from './meters.js';
 import { Receiver } from './uploader.js';
 import { LOCAL_TRANSCRIPT } from './store.js';
 import { transcribeHere } from './transcriber.js';
+import { Board } from './board.js';
+import { Todo } from './todo.js';
+import { Shared } from './shared.js';
 
 const $ = (s) => document.querySelector(s);
 const SETTINGS_KEY = 'recorder.settings';
-const DEFAULTS = { speaker: '', surface: 'monitor', quality: 'normal', asrModel: 'turbo', receiverUrl: '', token: '', language: 'auto', micId: '' };
+const DEFAULTS = { speaker: '', surface: 'monitor', quality: 'normal', asrModel: 'turbo', receiverUrl: '', token: '', language: 'auto', micId: '', me: '' };
 
 const store = new Store();
 let session = null;
@@ -50,12 +53,15 @@ function readPairing() {
     settings.receiverUrl = decodeURIComponent(m[1]);
     settings.token = decodeURIComponent(m[2]);
     if (m[3]) settings.speaker = decodeURIComponent(m[3]).trim().slice(0, 40);
+    settings.me = ''; // ссылка именная: кто здесь, решит имя из неё
   } catch {
     showToast('Ссылка-приглашение повреждена (обрезалась при копировании?). Попросите прислать её заново.');
     return;
   }
   saveSettings(settings);
-  showToast('Приёмник на Маке подключён. Записи можно отправлять.');
+  showToast('Мак подключён: дела и записи общие.');
+  showTab('todo');
+  refreshShared();
 }
 
 function showToast(text) {
@@ -84,7 +90,7 @@ async function checkSupport() {
   if (miss.length) {
     const el = $('#unsupported');
     el.hidden = false;
-    el.textContent = `Этот браузер не умеет: ${miss.join(', ')}. Откройте рекордер в свежем Edge или Chrome.`;
+    el.textContent = `Этот браузер не умеет: ${miss.join(', ')}. Запись здесь не заработает, откройте рекордер в свежем Chrome, Edge или Safari. Дела работают и тут.`;
     $('#startBtn').disabled = true;
   }
 }
@@ -149,7 +155,17 @@ function notify(text) {
   }
 }
 
+// Запись идёт, а открыта другая вкладка: беда со звуком всё равно должна быть на виду.
+function showRecWarn() {
+  const bad = [...alerts.values()].filter((el) => !el.classList.contains('info'));
+  const worst = bad.find((el) => el.classList.contains('error')) || bad[0];
+  const el = $('#recWarn');
+  el.hidden = !session || !worst || currentTab() === 'rec';
+  el.textContent = worst ? `Идёт запись. ${worst.textContent}` : '';
+}
+
 function updateTitle() {
+  showRecWarn();
   if (!session || session.state !== 'recording') {
     document.title = 'Рекордер';
     return;
@@ -201,6 +217,7 @@ async function start() {
 
   $('#setup').hidden = true;
   $('#live').hidden = false;
+  $('#recDot').hidden = false;
   $('#liveTitle').textContent = opts.title;
   $('#sysMeter').classList.toggle('off', opts.mode !== 'screen');
   $('#sysMeter .state').textContent = opts.mode === 'screen' ? '' : 'не записывается';
@@ -279,6 +296,7 @@ async function stop() {
   releaseAwake();
   resetLive();
   await refreshLibrary();
+  showTab('lib'); // отсюда запись отправляется на Мак
 }
 
 function resetLive() {
@@ -288,6 +306,7 @@ function resetLive() {
   }
   for (const key of [...alerts.keys()]) setAlert(key);
   $('#live').hidden = true;
+  $('#recDot').hidden = true;
   $('#live').classList.remove('paused');
   $('#setup').hidden = false;
   $('#stopBtn').disabled = false;
@@ -507,6 +526,27 @@ function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 }
 
+// Куда писать большой файл. Chrome и Edge: окно «Сохранить как», пишем прямо туда. Safari такого окна
+// не даёт: пишем во временный файл браузера на диске и отдаём его на скачивание, память не занята.
+// Вернёт null, если окно закрыли; writable null: собирать в памяти (совсем старый браузер).
+async function openOutput(name, types) {
+  if (window.showSaveFilePicker) {
+    // окно открывается первым: браузер разрешает его только сразу после нажатия
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: name, ...(types ? { types } : {}) });
+      return { writable: await h.createWritable(), finish: async () => {} };
+    } catch (e) {
+      if (e && e.name === 'AbortError') return null;
+    }
+  }
+  try {
+    const { writable, file } = await store.temp();
+    return { writable, finish: async () => saveBlob(await file(), name) };
+  } catch {
+    return { writable: null, finish: async (blob) => saveBlob(blob, name) };
+  }
+}
+
 async function transcribeLocal(r) {
   const key = `asr:${r.id}`;
   if (jobs.has(key)) return;
@@ -559,23 +599,15 @@ async function downloadFromMac(r, what) {
     if (node) node.querySelector('.rec-msg').textContent = 'Сначала укажите адрес приёмника и код доступа в настройках.';
     return;
   }
-  // окно «Сохранить как» открывается первым: браузер разрешает его только сразу после нажатия
-  let writable = null;
-  if (window.showSaveFilePicker) {
-    try {
-      const h = await window.showSaveFilePicker({ suggestedName: name });
-      writable = await h.createWritable();
-    } catch (e) {
-      if (e && e.name === 'AbortError') return; // окно закрыли
-    }
-  }
+  const out = await openOutput(name);
+  if (!out) return; // окно закрыли
   const rx = new Receiver(settings.receiverUrl, settings.token);
   setJob(r.id, `Скачиваю ${name}…`, 0);
   try {
-    const blob = await rx.download(r.id, what, writable, (done, total) => {
+    const blob = await rx.download(r.id, what, out.writable, (done, total) => {
       setJob(r.id, `Скачиваю ${name}: ${fmtBytes(done)}${total ? ` из ${fmtBytes(total)}` : ''}`, total ? done / total : null);
     });
-    if (blob) saveBlob(blob, name);
+    await out.finish(blob);
     setJob(r.id);
     const node = recNode(r.id);
     if (node) node.querySelector('.rec-msg').textContent = `Скачано: ${name}`;
@@ -596,20 +628,9 @@ async function saveMp4(r) {
     const node = recNode(r.id);
     if (node) node.querySelector('.rec-msg').textContent = text;
   };
-  // окно «Сохранить как» открывается первым: браузер разрешает его только сразу после нажатия
-  let writable = null;
-  if (window.showSaveFilePicker) {
-    try {
-      const h = await window.showSaveFilePicker({
-        suggestedName: name,
-        types: [hasVideo ? { description: 'Видео MP4', accept: { 'video/mp4': ['.mp4'] } }
-          : { description: 'Звук M4A', accept: { 'audio/mp4': ['.m4a'] } }],
-      });
-      writable = await h.createWritable();
-    } catch (e) {
-      if (e && e.name === 'AbortError') return; // окно закрыли
-    }
-  }
+  const out = await openOutput(name, [hasVideo ? { description: 'Видео MP4', accept: { 'video/mp4': ['.mp4'] } }
+    : { description: 'Звук M4A', accept: { 'audio/mp4': ['.m4a'] } }]);
+  if (!out) return; // окно закрыли
   jobs.set(key, true);
   setJob(r.id, `Собираю ${name}…`, 0);
   try {
@@ -617,10 +638,10 @@ async function saveMp4(r) {
     const blob = await buildMp4({
       meta: r.meta,
       files: await store.files(r.id),
-      writable,
+      writable: out.writable,
       onProgress: (done, total) => setJob(r.id, `Собираю ${name}: ${fmtTime(done * 1000)}${total ? ` из ${fmtTime(total * 1000)}` : ''}`, total ? done / total : null),
     });
-    if (blob) saveBlob(blob, name);
+    await out.finish(blob);
     setJob(r.id);
     say(`Сохранено: ${name}`);
   } catch (e) {
@@ -709,6 +730,7 @@ async function sendToMac(r, node) {
     }
     await store.writeMeta(r.id, r.meta);
     msg.textContent = 'Отправлено. Мак обрабатывает запись…';
+    shared.refresh();
     pollProcessing(rx, r);
   } catch (e) {
     msg.textContent =
@@ -738,6 +760,7 @@ async function pollLoop(rx, r, tries) {
     meta.processed = true;
     meta.macResult = st.downloads || {};
     await store.writeMeta(r.id, meta);
+    shared.refresh();
     return refreshLibrary();
   }
   if (st && st.state === 'error') {
@@ -775,6 +798,9 @@ $('#settings').addEventListener('close', () => {
     token: f.token.value.trim(),
   };
   saveSettings(settings);
+  todo.draw();
+  refreshShared();
+  refreshLibrary();
 });
 
 $('#testReceiver').addEventListener('click', async () => {
@@ -800,6 +826,7 @@ $('#notifyBtn').addEventListener('click', async () => {
 $('#startBtn').addEventListener('click', start);
 $('#stopBtn').addEventListener('click', stop);
 $('#pauseBtn').addEventListener('click', togglePause);
+$('#recWarn').addEventListener('click', () => showTab('rec'));
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#refreshBtn').addEventListener('click', refreshLibrary);
 $('#micAccess').addEventListener('click', async () => {
@@ -811,7 +838,10 @@ $('#micAccess').addEventListener('click', async () => {
   }
   listMics();
 });
-const SURFACE_HINT = {
+const SURFACE_HINT = SAFARI ? {
+  monitor: 'Safari сам спросит, какой экран записать. Голоса собеседников он не отдаёт, запишется только ваш микрофон. Для созвонов откройте рекордер в Chrome.',
+  window: 'Safari сам спросит, какое окно записать. Голоса собеседников он не отдаёт, запишется только ваш микрофон. Для созвонов откройте рекордер в Chrome.',
+} : {
   monitor:
     'После «Начать запись» браузер откроет окно выбора. Если мониторов несколько, каждый показан там отдельно: выберите нужный и включите «Поделиться системным звуком», чтобы записать голоса собеседников.',
   window:
@@ -828,6 +858,11 @@ function updateSourceUi() {
   saveSettings(settings);
 }
 document.querySelectorAll('input[name=mode], input[name=surface]').forEach((r) => r.addEventListener('change', updateSourceUi));
+if (SAFARI) {
+  // отдельную вкладку и звук других программ Safari не отдаёт
+  $('#screenLabel').textContent = 'Экран и микрофон';
+  $('#tabSurface').remove();
+}
 const savedSurface = document.querySelector(`input[name=surface][value="${settings.surface || 'monitor'}"]`);
 if (savedSurface) savedSurface.checked = true;
 updateSourceUi();
@@ -835,10 +870,76 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => {
   if (!session) listMics();
 });
 
+// ---------- вкладки, дела, общие записи ----------
+
+const TAB_KEY = 'recorder.tab';
+const TABS = ['rec', 'todo', 'lib'];
+const paired = () => !!(settings.receiverUrl && settings.token);
+const mac = () => (paired() ? new Receiver(settings.receiverUrl, settings.token) : null);
+
+const board = new Board(mac);
+const todo = new Todo({
+  root: $('#todo'),
+  count: $('#todoCount'),
+  board,
+  connected: paired,
+  // имя выбрали сами, или оно совпало с именем из ссылки
+  me: () => {
+    const names = (board.state.people || []).map((p) => p.name);
+    return names.find((n) => n === settings.me) || (settings.me === '?' ? '' : names.find((n) => n === settings.speaker)) || '';
+  },
+  setMe: (name) => {
+    settings.me = name || '?';
+    saveSettings(settings);
+  },
+  openSettings,
+});
+const shared = new Shared({ root: $('#shared'), dialog: $('#viewer'), rx: mac, save: saveBlob });
+
+function currentTab() {
+  return document.querySelector('.tabs [aria-selected=true]')?.dataset.tab;
+}
+
+function showTab(name) {
+  document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+  document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== name; });
+  localStorage.setItem(TAB_KEY, name);
+  showRecWarn();
+  if (name === 'lib') shared.refresh();
+  if (name === 'todo') {
+    todo.draw(); // пока вкладка была скрыта, ответы не считались прочитанными
+    board.sync();
+  }
+}
+
+function refreshShared() {
+  board.sync();
+  shared.refresh();
+}
+
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+{
+  const saved = localStorage.getItem(TAB_KEY);
+  showTab(TABS.includes(saved) ? saved : paired() ? 'todo' : 'rec');
+}
+todo.draw();
+shared.draw();
+// свежее с Мака: пока страница на виду, раз в 20 секунд, и сразу, когда к ней вернулись
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  board.sync();
+  if (currentTab() === 'lib' && (shared.busy || shared.problem)) shared.refresh();
+}, 20_000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshShared();
+});
+window.addEventListener('online', refreshShared);
+
 $('#lang').value = settings.language;
 readPairing();
 window.addEventListener('hashchange', readPairing);
 checkSupport();
+store.cleanTemp();
 listMics();
 refreshLibrary();
 
@@ -847,4 +948,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 // для автотестов
-window.__recorder = { store, get session() { return session; }, refreshLibrary, settings: () => settings };
+window.__recorder = { store, board, shared, showTab, get session() { return session; }, refreshLibrary, settings: () => settings };

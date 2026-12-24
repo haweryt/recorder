@@ -67,9 +67,16 @@ async function writeText(rec, name, text) {
   } finally {
     h.close();
   }
+  let moved = false;
   if (typeof fh.move === 'function') {
-    await fh.move(name);
-  } else {
+    try {
+      await fh.move(dir, name); // Safari требует папку вторым доводом, Chrome её тоже понимает
+      moved = true;
+    } catch {
+      /* переписываем файл ниже */
+    }
+  }
+  if (!moved) {
     const dst = await dir.getFileHandle(name, { create: true });
     const d = await dst.createSyncAccessHandle();
     try {

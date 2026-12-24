@@ -4,6 +4,9 @@
 // Сдвиг начала каждой дорожки (offsetMs) хранится в meta.json, по нему Мак
 // склеивает дорожки обратно в одну шкалу времени.
 
+// Safari узнаём по подписи: у остальных в ней тоже стоит слово Safari, но рядом своё имя.
+export const SAFARI = /^((?!chrome|chromium|crios|fxios|edg|android).)*safari/i.test(globalThis.navigator?.userAgent || '');
+
 export const QUALITY = {
   low: { fps: 10, video: 1_000_000 },
   normal: { fps: 15, video: 2_500_000 },
@@ -14,7 +17,8 @@ const SLICE_MS = 1000;
 const MIC_RETRY_MS = 3000;
 
 const MIME = {
-  video: ['video/webm;codecs=h264', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'],
+  // Safari умеет H264 только в mp4: такой файл читают все плееры, и Мак его не пережимает
+  video: ['video/webm;codecs=h264', 'video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'],
   audio: ['audio/webm;codecs=opus', 'audio/webm'],
 };
 
@@ -161,7 +165,8 @@ export class Session extends EventTarget {
     this.state = 'recording';
 
     if (video) {
-      await this.addTrack('video', 'video.webm', new MediaStream([video]), { videoBitsPerSecond: q.video });
+      const file = pickMime('video').includes('mp4') ? 'video.mp4' : 'video.webm';
+      await this.addTrack('video', file, new MediaStream([video]), { videoBitsPerSecond: q.video });
       video.addEventListener('ended', () => {
         this.event('screen-ended');
         this.emit('screen-ended');
@@ -179,7 +184,9 @@ export class Session extends EventTarget {
       this.alert(
         'no-sys',
         'warn',
-        'Системный звук не захвачен: голосов собеседников в записи не будет. Чтобы их записать, остановите запись и при выборе экрана поставьте галочку «Поделиться системным звуком».',
+        SAFARI
+          ? 'Голосов собеседников в записи не будет: Safari их не отдаёт. Для созвона остановите запись и откройте рекордер в Chrome.'
+          : 'Системный звук не захвачен: голосов собеседников в записи не будет. Чтобы их записать, остановите запись и при выборе экрана поставьте галочку «Поделиться системным звуком».',
       );
     }
     if (this.mic) {
