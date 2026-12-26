@@ -1,10 +1,9 @@
-// Дела: копия списка с Мака и очередь своих действий. Мак может спать: всё написанное сразу
+// Отправить: копия списка с Мака и очередь своих действий. Мак может спать: всё написанное сразу
 // видно здесь, ждёт в очереди и уходит, когда он проснётся. У каждого действия свой номер,
 // поэтому повторная отправка ничего не удваивает.
 import { isoLocal } from './session.js';
 
-export const COLS = [['todo', 'Сделать'], ['doing', 'В работе'], ['wait', 'Ждём'], ['done', 'Готово']];
-const CACHE = 'recorder.kanban';
+const CACHE = 'recorder.send';
 const QUEUE = 'recorder.ops';
 const SEEN = 'recorder.seen';
 const BATCH = 100;
@@ -16,11 +15,11 @@ export function newId() {
 
 // Список с Мака плюс ещё не отправленные действия. Уже учтённое Маком второй раз не добавляется.
 export function applyOps(items, ops) {
-  let out = items.map((x) => ({ ...x, msgs: [...x.msgs] }));
+  let out = items.map((x) => ({ to: '', about: '', links: [], ...x, msgs: [...x.msgs] }));
   for (const op of ops) {
     if (op.op === 'add') {
       if (!out.some((x) => x.id === op.id)) {
-        out.unshift({ id: op.id, text: op.text, who: op.who, by: op.by, at: op.at, upd: op.at, updBy: op.by, col: COLS[0][0], msgs: [], waiting: true });
+        out.unshift({ id: op.id, to: op.to || '', text: op.text, about: op.about || '', links: op.links || [], by: op.by, at: op.at, upd: op.at, updBy: op.by, col: 'todo', closed: null, msgs: [], waiting: true });
       }
       continue;
     }
@@ -29,17 +28,18 @@ export function applyOps(items, ops) {
     if (op.op === 'msg') {
       if (it.msgs.some((m) => m.id === op.id)) continue;
       it.msgs.push({ id: op.id, by: op.by, at: op.at, text: op.text, waiting: true });
-    } else if (op.op === 'who') it.who = op.who;
-    else if (op.op === 'edit') it.text = op.text;
-    else if (op.op === 'del') {
-      out = out.filter((x) => x !== it);
+    } else if (op.op === 'edit') { // только присланные поля: двое правят разное и друг друга не затирают
+      for (const k of ['to', 'text', 'about', 'links']) if (k in op) it[k] = op[k];
+    }
+    else if (op.op === 'close' || op.op === 'open') {
+      const col = op.op === 'close' ? 'done' : 'todo';
+      if (it.col === col) continue;
+      it.col = col;
+      it.closed = op.op === 'close' ? { by: op.by, at: op.at } : null;
+      out = [it, ...out.filter((x) => x !== it)]; // закрытые от свежих к старым, возвращённая сверху
+    } else {
+      if (op.op === 'del') out = out.filter((x) => x !== it);
       continue;
-    } else if (op.op === 'move') { // порядок на доске это порядок в списке; соседа уже нет: наверх
-      out = out.filter((x) => x !== it);
-      const to = out.findIndex((x) => x.id === op.before);
-      out.splice(to >= 0 ? to : op.before ? 0 : out.length, 0, it);
-      if (it.col === op.col) continue;
-      it.col = op.col;
     }
     it.upd = op.at;
     it.updBy = op.by;
@@ -47,7 +47,7 @@ export function applyOps(items, ops) {
   return out;
 }
 
-// Что в деле уже видели: время точное до секунды, поэтому ещё и число ответов.
+// Что в задаче уже видели: время точное до секунды, поэтому ещё и число комментариев.
 const mark = (item) => `${item.upd}|${item.msgs.length}`;
 
 export class Board extends EventTarget {

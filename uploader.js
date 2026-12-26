@@ -56,7 +56,7 @@ export class Receiver {
     return this.ask(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   }
 
-  // Дела: send = {by, ops} отправляет действия, без него только список (rev: что уже есть здесь).
+  // «Отправить»: send = {by, ops} отправляет действия, без него только список (rev: что уже есть здесь).
   board(send, rev = -1) {
     return send ? this.post('/api/board', send) : this.ask(`/api/board?rev=${rev}`);
   }

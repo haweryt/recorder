@@ -59,7 +59,7 @@ function readPairing() {
     return;
   }
   saveSettings(settings);
-  showToast('Мак подключён: дела и записи общие.');
+  showToast('Мак подключён: задачи и записи общие.');
   showTab('todo');
   refreshShared();
 }
@@ -90,7 +90,7 @@ async function checkSupport() {
   if (miss.length) {
     const el = $('#unsupported');
     el.hidden = false;
-    el.textContent = `Этот браузер не умеет: ${miss.join(', ')}. Запись здесь не заработает, откройте рекордер в свежем Chrome, Edge или Safari. Дела работают и тут.`;
+    el.textContent = `Этот браузер не умеет: ${miss.join(', ')}. Запись здесь не заработает, откройте рекордер в свежем Chrome, Edge или Safari. «Отправить» работает и тут.`;
     $('#startBtn').disabled = true;
   }
 }
@@ -870,7 +870,7 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => {
   if (!session) listMics();
 });
 
-// ---------- вкладки, дела, общие записи ----------
+// ---------- вкладки, «Отправить», общие записи ----------
 
 const TAB_KEY = 'recorder.tab';
 const TABS = ['rec', 'todo', 'lib'];
@@ -880,7 +880,6 @@ const mac = () => (paired() ? new Receiver(settings.receiverUrl, settings.token)
 const board = new Board(mac);
 const todo = new Todo({
   root: $('#todo'),
-  dialog: $('#task'),
   count: $('#todoCount'),
   board,
   connected: paired,

@@ -44,6 +44,17 @@ export function linked(text) {
     typeof p === 'string' ? p : h('a', { href: p.href, target: '_blank', rel: 'noopener noreferrer', title: p.href }, p.text));
 }
 
+// Как назвать ссылку: у файла его имя, у прочего адрес покороче.
+export function linkName(url) {
+  try {
+    const last = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || '');
+    if (/\.[a-z0-9]{2,5}$/i.test(last)) return last;
+  } catch {
+    /* кривой адрес: показываем как есть */
+  }
+  return url.replace(/^https?:\/\/(?:www\.)?/, '').slice(0, 60);
+}
+
 export function when(iso, now = new Date()) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
