@@ -1,4 +1,4 @@
-// Отправить: копия списка с Мака и очередь своих действий. Мак может спать: всё написанное сразу
+// Задачи и вопросы: копия списка с Мака и очередь своих действий. Мак может спать: всё написанное сразу
 // видно здесь, ждёт в очереди и уходит, когда он проснётся. У каждого действия свой номер,
 // поэтому повторная отправка ничего не удваивает.
 import { isoLocal } from './session.js';
@@ -6,7 +6,9 @@ import { isoLocal } from './session.js';
 const CACHE = 'recorder.send';
 const QUEUE = 'recorder.ops';
 const SEEN = 'recorder.seen';
+const ASKED = 'recorder.questions';
 const BATCH = 100;
+const FIELDS = ['kind', 'to', 'text', 'about', 'links'];
 
 export function newId() {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -15,11 +17,11 @@ export function newId() {
 
 // Список с Мака плюс ещё не отправленные действия. Уже учтённое Маком второй раз не добавляется.
 export function applyOps(items, ops) {
-  let out = items.map((x) => ({ to: '', about: '', links: [], ...x, msgs: [...x.msgs] }));
+  let out = items.map((x) => ({ kind: 'send', to: '', about: '', links: [], ...x, msgs: [...x.msgs] }));
   for (const op of ops) {
     if (op.op === 'add') {
       if (!out.some((x) => x.id === op.id)) {
-        out.unshift({ id: op.id, to: op.to || '', text: op.text, about: op.about || '', links: op.links || [], by: op.by, at: op.at, upd: op.at, updBy: op.by, col: 'todo', closed: null, msgs: [], waiting: true });
+        out.unshift({ id: op.id, kind: op.kind || 'send', to: op.to || '', text: op.text, about: op.about || '', links: op.links || [], by: op.by, at: op.at, upd: op.at, updBy: op.by, col: 'todo', closed: null, msgs: [], waiting: true });
       }
       continue;
     }
@@ -29,7 +31,7 @@ export function applyOps(items, ops) {
       if (it.msgs.some((m) => m.id === op.id)) continue;
       it.msgs.push({ id: op.id, by: op.by, at: op.at, text: op.text, waiting: true });
     } else if (op.op === 'edit') { // только присланные поля: двое правят разное и друг друга не затирают
-      for (const k of ['to', 'text', 'about', 'links']) if (k in op) it[k] = op[k];
+      for (const k of FIELDS) if (k in op) it[k] = op[k];
     }
     else if (op.op === 'close' || op.op === 'open') {
       const col = op.op === 'close' ? 'done' : 'todo';
@@ -57,6 +59,8 @@ export class Board extends EventTarget {
     this.rx = rx;
     this.storage = storage;
     this.problem = ''; // '' | 'off' | 'code' | 'old' | текст ошибки
+    this.askProblem = ''; // то же о списке вопросов: он приходит отдельно
+    this.held = null; // вопросы, если браузер не дал их сохранить
     this.running = null;
     this.again = false;
   }
@@ -69,8 +73,17 @@ export class Board extends EventTarget {
     }
   }
 
+  // Не хватило места: уступают вопросы, они есть на Маке и придут снова, а написанное человеком только здесь.
   write(key, value) {
-    this.storage.setItem(key, JSON.stringify(value));
+    const text = JSON.stringify(value);
+    try {
+      this.storage.setItem(key, text);
+    } catch (e) {
+      if (key === ASKED) throw e;
+      this.held ||= this.asked;
+      this.storage.setItem(ASKED, JSON.stringify({ rev: '', items: [] }));
+      this.storage.setItem(key, text);
+    }
   }
 
   get state() {
@@ -83,6 +96,27 @@ export class Board extends EventTarget {
 
   items() {
     return applyOps(this.state.items, this.queue);
+  }
+
+  get asked() {
+    return this.held || this.read(ASKED, { rev: '', items: [] });
+  }
+
+  // Вопросы с комментариями: те, что уже на Маке, и свои, ещё не ушедшие.
+  questions() {
+    const talk = this.state.talk || {};
+    const mine = this.queue.filter((op) => op.op === 'qmsg');
+    const text = (v) => (typeof v === 'string' ? v : '');
+    return this.asked.items.filter((x) => x && x.id).map((x) => {
+      const msgs = [...(talk[x.id] || [])];
+      for (const op of mine) {
+        if (op.item === x.id && !msgs.some((m) => m.id === op.id)) msgs.push({ id: op.id, by: op.by, at: op.at, text: op.text, waiting: true });
+      }
+      const last = msgs[msgs.length - 1];
+      const log = (Array.isArray(x.log) ? x.log : []).filter((e) => e && /^\d{4}-\d\d-\d\d/.test(e.at));
+      const words = Object.fromEntries(['who', 'role', 'title', 'known', 'left', 'ask', 'turn', 'next'].map((k) => [k, text(x[k])]));
+      return { ...x, ...words, log, msgs, upd: last ? last.at : '', updBy: last ? last.by : '' };
+    });
   }
 
   changed() {
@@ -99,13 +133,13 @@ export class Board extends EventTarget {
   }
 
   fresh(item, me) {
-    return item.updBy !== me && this.read(SEEN, {})[item.id] !== mark(item);
+    return !!item.updBy && item.updBy !== me && this.read(SEEN, {})[item.id] !== mark(item);
   }
 
   markSeen(item) {
     const seen = this.read(SEEN, {});
     if (seen[item.id] === mark(item)) return;
-    const alive = new Set(this.state.items.map((x) => x.id));
+    const alive = new Set([...this.state.items.map((x) => x.id), ...Object.keys(this.state.talk || {})]);
     const next = Object.fromEntries(Object.entries(seen).filter(([id]) => alive.has(id)));
     next[item.id] = mark(item);
     try {
@@ -134,7 +168,8 @@ export class Board extends EventTarget {
   async exchange() {
     const rx = this.rx();
     if (!rx) return;
-    const before = `${this.problem}|${this.state.rev}|${this.queue.length}`;
+    const look = () => `${this.problem}|${this.state.rev}|${!!this.state.talk}|${this.queue.length}|${this.askProblem}|${this.asked.rev}`;
+    const before = look();
     try {
       let sent = false;
       for (let q = this.queue; q.length; q = this.queue) {
@@ -153,20 +188,38 @@ export class Board extends EventTarget {
       }
       if (!sent) {
         const had = this.state.rev;
-        const b = await rx.board(null, had);
+        const b = await rx.board(null, this.state.talk ? had : -1); // копию сохранила прежняя страница, комментариев к вопросам в ней нет
         if (!b.same) this.keep(b, had);
       }
       this.problem = '';
     } catch (e) {
       this.problem = e.kind || e.message || 'off';
     }
-    if (before !== `${this.problem}|${this.state.rev}|${this.queue.length}`) this.changed();
+    if (this.problem) this.askProblem = 'off'; // без связи о вопросах говорит общая строка
+    else await this.pull(rx);
+    if (before !== look()) this.changed();
+  }
+
+  // Свежие вопросы. Их беда задачам не мешает.
+  async pull(rx) {
+    try {
+      const got = await rx.questions(this.asked.rev);
+      if (!got.same) {
+        this.held = { rev: got.rev, items: got.items };
+        this.write(ASKED, this.held);
+        this.held = null;
+      }
+      this.askProblem = '';
+    } catch (e) {
+      if (this.held && e.name === 'QuotaExceededError') this.askProblem = ''; // не влезло: держим до закрытия страницы
+      else this.askProblem = e.kind || e.message || 'off';
+    }
   }
 
   // had: что лежало здесь, когда запрос уходил. Пока он шёл, другая вкладка могла получить новее.
-  keep({ rev, items, people, doneTotal }, had) {
+  keep({ rev, items, people, doneTotal, talk }, had) {
     const now = this.state.rev;
     if (now !== had && now > rev) return;
-    this.write(CACHE, { rev, items, people, doneTotal });
+    this.write(CACHE, { rev, items, people, doneTotal, talk });
   }
 }

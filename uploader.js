@@ -61,6 +61,10 @@ export class Receiver {
     return send ? this.post('/api/board', send) : this.ask(`/api/board?rev=${rev}`);
   }
 
+  questions(rev) {
+    return this.ask(`/api/questions?rev=${encodeURIComponent(rev)}`);
+  }
+
   async recordings() {
     return (await this.ask('/api/recordings')).recordings;
   }

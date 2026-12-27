@@ -6,6 +6,7 @@ import { LOCAL_TRANSCRIPT } from './store.js';
 import { transcribeHere } from './transcriber.js';
 import { Board } from './board.js';
 import { Todo } from './todo.js';
+import { Questions } from './questions.js';
 import { Shared } from './shared.js';
 
 const $ = (s) => document.querySelector(s);
@@ -90,7 +91,7 @@ async function checkSupport() {
   if (miss.length) {
     const el = $('#unsupported');
     el.hidden = false;
-    el.textContent = `Этот браузер не умеет: ${miss.join(', ')}. Запись здесь не заработает, откройте рекордер в свежем Chrome, Edge или Safari. «Отправить» работает и тут.`;
+    el.textContent = `Этот браузер не умеет: ${miss.join(', ')}. Запись здесь не заработает, откройте рекордер в свежем Chrome, Edge или Safari. «Задачи» работают и тут.`;
     $('#startBtn').disabled = true;
   }
 }
@@ -798,7 +799,7 @@ $('#settings').addEventListener('close', () => {
     token: f.token.value.trim(),
   };
   saveSettings(settings);
-  todo.draw();
+  board.changed();
   refreshShared();
   refreshLibrary();
 });
@@ -870,17 +871,15 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => {
   if (!session) listMics();
 });
 
-// ---------- вкладки, «Отправить», общие записи ----------
+// ---------- вкладки, «Задачи», «Вопросы», общие записи ----------
 
 const TAB_KEY = 'recorder.tab';
-const TABS = ['rec', 'todo', 'lib'];
+const TABS = ['rec', 'todo', 'ask', 'lib'];
 const paired = () => !!(settings.receiverUrl && settings.token);
 const mac = () => (paired() ? new Receiver(settings.receiverUrl, settings.token) : null);
 
 const board = new Board(mac);
-const todo = new Todo({
-  root: $('#todo'),
-  count: $('#todoCount'),
+const common = {
   board,
   connected: paired,
   // имя выбрали сами, или оно совпало с именем из ссылки
@@ -893,7 +892,11 @@ const todo = new Todo({
     saveSettings(settings);
   },
   openSettings,
-});
+};
+const desks = {
+  todo: new Todo({ ...common, root: $('#todo'), count: $('#todoCount') }),
+  ask: new Questions({ ...common, root: $('#ask'), count: $('#askCount') }),
+};
 const shared = new Shared({ root: $('#shared'), dialog: $('#viewer'), rx: mac, save: saveBlob });
 
 function currentTab() {
@@ -906,9 +909,9 @@ function showTab(name) {
   localStorage.setItem(TAB_KEY, name);
   showRecWarn();
   if (name === 'lib') shared.refresh();
-  if (name === 'todo') {
-    todo.draw(); // пока вкладка была скрыта, ответы не считались прочитанными
+  if (desks[name]) {
     board.sync();
+    desks[name].show();
   }
 }
 
@@ -922,7 +925,7 @@ document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('cli
   const saved = localStorage.getItem(TAB_KEY);
   showTab(TABS.includes(saved) ? saved : paired() ? 'todo' : 'rec');
 }
-todo.draw();
+board.changed();
 shared.draw();
 // свежее с Мака: пока страница на виду, раз в 20 секунд, и сразу, когда к ней вернулись
 setInterval(() => {

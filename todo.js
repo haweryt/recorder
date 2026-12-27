@@ -1,263 +1,235 @@
-// Вкладка «Отправить»: что и кому отправить. Нажал на строку, внутри описание, документы и комментарии.
-// Кружок слева закрывает задачу, закрытые лежат внизу, их можно вернуть.
-import { h, linked, linkName, when } from './dom.js';
+// Вкладка «Задачи»: что кому отправить и что у кого спросить. Слева список, справа выбранная задача: описание,
+// документы, комментарии. На телефоне сначала список, нажал на строку, открылась задача.
+// Кружок слева закрывает, закрытые лежат внизу, их можно вернуть.
+import { Desk, MAX } from './desk.js';
+import { avatar, h, icon, linked, linkInfo, when } from './dom.js';
 
-const MAX = 4000;
 const LINE = 300;
 const LINKS = 20;
 const LINK = 2000;
-const NOTES = 'recorder.notes';
-const FORM = ['to', 'text', 'about', 'links'];
-
-// Перерисовать, не сбив курсор и набранный текст.
-function paint(root, nodes) {
-  const a = document.activeElement;
-  const key = a && root.contains(a) ? a.dataset.key : null;
-  const sel = key && 'selectionStart' in a ? [a.selectionStart, a.selectionEnd] : null;
-  root.replaceChildren(...nodes.flat().filter(Boolean));
-  const el = key && [...root.querySelectorAll('[data-key]')].find((x) => x.dataset.key === key);
-  if (!el) return;
-  el.focus({ preventScroll: true });
-  if (sel && sel[0] !== null && el.setSelectionRange) el.setSelectionRange(...sel);
-}
+const TEXTS = ['to', 'text', 'about', 'links'];
+const FORM = ['kind', ...TEXTS];
+const KINDS = {
+  send: { name: 'Отправить', to: 'Кому', text: 'Что отправить', noTo: 'Напиши, кому отправить.', noText: 'Напиши, что отправить.', say: 'Комментарий' },
+  ask: { name: 'Спросить', to: 'У кого', text: 'Что спросить', noTo: 'Напиши, у кого спросить.', noText: 'Напиши, что спросить.', say: 'Ответ или комментарий' },
+};
+const EMPTY = { kind: 'send', to: '', text: '', about: '', links: '' };
+const kindOf = (x) => KINDS[x.kind] || KINDS.send;
+// Открытые в том порядке, в каком стоят на экране: сначала все «Отправить», потом «Спросить».
+const groups = (items) => Object.values(KINDS).flatMap((k) => items.filter((x) => x.col !== 'done' && kindOf(x) === k));
 
 // Поля формы текстом: ссылки по одной в строке.
-const asForm = (x) => ({ to: x.to, text: x.text, about: x.about, links: x.links.join('\n') });
+const asForm = (x) => ({ kind: x.kind, to: x.to, text: x.text, about: x.about, links: x.links.join('\n') });
 const differ = (a, b) => FORM.filter((k) => a[k].trim() !== b[k].trim());
 
-// Из набранного в форме: {to, text, about, links: [...]} или {error}.
+// Из набранного в форме: {kind, to, text, about, links: [...]} или {error}.
 export function readForm(f) {
   const links = f.links.split(/\s+/).filter(Boolean);
-  if (!f.to.trim()) return { error: 'Напиши, кому отправить.' };
-  if (!f.text.trim()) return { error: 'Напиши, что отправить.' };
+  if (!f.to.trim()) return { error: kindOf(f).noTo };
+  if (!f.text.trim()) return { error: kindOf(f).noText };
   const bad = links.find((u) => !/^https?:\/\/[^/]/.test(u));
   if (bad) return { error: `Это не ссылка: ${bad.slice(0, 80)}. Она должна начинаться с https://` };
   if (links.length > LINKS) return { error: `Ссылок больше ${LINKS}, столько не поместится.` };
   if (links.some((u) => u.length > LINK)) return { error: 'Одна из ссылок слишком длинная.' };
-  return { to: f.to.trim(), text: f.text.trim(), about: f.about.trim(), links };
+  return { kind: f.kind, to: f.to.trim(), text: f.text.trim(), about: f.about.trim(), links };
 }
 
-export class Todo {
-  // me/setMe: кто сидит за этим браузером; openSettings: показать настройки
-  constructor({ root, count, board, connected, me, setMe, openSettings }) {
-    Object.assign(this, { root, count, board, connected, me, setMe, openSettings });
-    this.open = null; // раскрытая задача
-    this.adding = false; // открыта форма новой
+export class Todo extends Desk {
+  constructor(parts) {
+    super(parts);
+    this.name = 'Задачи';
+    this.op = 'msg';
+    this.lost = 'Задачу удалили, а ты не дописал';
     this.showDone = false; // раскрыты закрытые
-    this.drafts = new Map(); // недописанные комментарии: задача -> текст (список перерисовывается сам)
-    this.forms = new Map(); // набранное в форме: 'new' или задача -> {to, text, about, links, from, error}
-    board.addEventListener('change', () => this.draw());
-    board.addEventListener('rejected', (e) => {
+    this.forms = new Map(); // набранное в форме: 'new' или задача -> {kind, to, text, about, links, from, error}
+    this.toast = h('div', { className: 'toast', role: 'status', hidden: true });
+    document.body.append(this.toast);
+    this.board.addEventListener('rejected', (e) => {
       const { error, op } = e.detail;
       const typed = op ? [op.to, op.text, op.about, ...(op.links || [])].filter(Boolean).join('. ') : '';
       this.note(`Не принято: ${error}${typed && `. Текст: ${typed}`}`);
     });
-    window.addEventListener('storage', (e) => {
-      if (!e.key || e.key.startsWith('recorder.')) this.draw();
-    });
   }
 
-  // Что не ушло, держим до «Убрать», и после перезагрузки тоже: там текст человека.
-  get notes() {
-    return this.unsaved || this.board.read(NOTES, []);
+  rows() {
+    return this.board.items();
   }
 
-  setNotes(list) {
-    try {
-      this.board.write(NOTES, list);
-      this.unsaved = null;
-    } catch {
-      this.unsaved = list; // хранилище полно: хотя бы на этой странице
-    }
-    this.draw();
+  first(items) {
+    return groups(items)[0];
   }
 
-  note(text) {
-    this.setNotes([...this.notes, text]);
+  kept() {
+    return super.kept() || this.forms.has(this.open);
   }
 
-  people() {
-    return this.board.state.people || [];
-  }
-
-  draw() {
-    const me = this.me();
-    const live = me && this.connected() && this.people().length > 0;
-    const items = live ? this.board.items() : [];
-    if (live && this.rescue(items)) return; // перерисовала сама
-    const x = items.find((i) => i.id === this.open);
-    if (x && this.board.fresh(x, me) && !this.root.hidden && document.visibilityState === 'visible') this.board.markSeen(x);
-    paint(this.root, this.view(items, me));
-  }
-
-  // Задачу удалили, а в ней осталось недописанное: текст человека не выбрасываем.
-  rescue(items) {
-    const lost = [];
-    const gone = (id) => id !== 'new' && !items.some((x) => x.id === id);
-    for (const [id, text] of this.drafts) {
-      if (!gone(id)) continue;
-      this.drafts.delete(id);
-      if (text.trim()) lost.push(text.trim());
-    }
+  unsent(gone) {
+    const lost = super.unsent(gone);
     for (const [id, f] of this.forms) {
-      if (!gone(id)) continue;
+      if (id === 'new' || !gone(id)) continue;
       this.forms.delete(id);
-      if (differ(f, f.from).length) lost.push(FORM.map((k) => f[k].trim()).filter(Boolean).join('. '));
+      if (differ(f, f.from).length) lost.push(TEXTS.map((k) => f[k].trim()).filter(Boolean).join('. '));
     }
-    if (lost.length) this.setNotes([...this.notes, ...lost.map((t) => `Задачу удалили, а ты не дописал: ${t}`)]);
-    return lost.length > 0;
+    return lost;
   }
 
-  banner() {
-    const p = this.board.problem;
-    const waiting = this.board.queue.length;
-    const box = (level, ...kids) => h('div', { className: `alert ${level}` }, ...kids);
-    const out = this.notes.map((text, i) => box('error', text, ' ', h('button', {
-      type: 'button', className: 'link small', onclick: () => this.setNotes(this.notes.filter((_, k) => k !== i)),
-    }, 'Убрать')));
-    if (p === 'off') {
-      out.push(box('warn', waiting
-        ? `Мак сейчас не отвечает. Написанное сохранено здесь (${waiting}) и уйдёт само, когда он включится.`
-        : this.people().length ? 'Мак сейчас не отвечает. Видно то, что было в последний раз. Писать можно как обычно, всё уйдёт само, когда он включится.' : 'Мак сейчас не отвечает.'));
-    } else if (p === 'code') {
-      out.push(box('error', 'Мак не принял код доступа. ', h('button', { type: 'button', className: 'link', onclick: this.openSettings }, 'Открыть настройки')));
-    } else if (p === 'old') {
-      out.push(box('warn', 'На Маке ещё старая версия приёмника, этот список он пока не хранит.'));
-    } else if (p) out.push(box('error', `Список не обновился: ${p}`));
-    return out;
+  view(items, me, x) {
+    if (!me) this.toast.hidden = true; // без имени вернуть закрытое нельзя
+    return super.view(items, me, x);
   }
 
-  view(items, me) {
-    const people = this.people();
-    this.count.hidden = true;
-    if (!this.connected()) {
-      return [h('section', { className: 'card' }, h('h2', {}, 'Список пока не подключён'),
-        h('p', { className: 'muted' }, 'Он хранится на Маке. Открой в этом браузере свою ссылку с кодом или впиши адрес и код в настройках.'),
-        h('button', { type: 'button', className: 'primary', onclick: this.openSettings }, 'Открыть настройки'))];
-    }
-    if (!people.length) {
-      return [...this.banner(), h('section', { className: 'card' }, h('p', { className: 'muted' },
-        this.board.problem ? 'Список появится, когда Мак ответит.' : 'Загружаю…'))];
-    }
-    if (!me) {
-      return [...this.banner(), h('section', { className: 'card' }, h('h2', {}, 'Кто ты?'),
-        h('p', { className: 'muted' }, 'Спрошу один раз, чтобы подписывать комментарии.'),
-        h('div', { className: 'row' }, people.map((p) => h('button', { type: 'button', 'data-me': p.name, onclick: () => { this.setMe(p.name); this.draw(); } }, p.name))))];
-    }
+  screen(items, me, x) {
     const todo = items.filter((x) => x.col !== 'done');
     const done = items.filter((x) => x.col === 'done');
-    // закрыл другой, пока здесь дописывают: недописанное остаётся на виду
-    const showDone = this.showDone || done.some((x) => x.id === this.open && (this.drafts.get(x.id) || this.forms.has(x.id)));
     const total = Math.max(done.length, this.board.state.doneTotal || 0);
-    this.count.textContent = todo.length;
-    this.count.hidden = !todo.length;
+    this.setCount(todo.length);
+    const wide = this.wide.matches;
+    const inside = this.adding || x;
     return [
-      ...this.banner(),
-      h('section', { className: 'card send', 'aria-label': 'Отправить' },
-        h('div', { className: 's-top' }, h('h2', {}, 'Что и кому отправить'),
-          !this.adding && h('button', { type: 'button', className: 'small', 'data-key': 'add', onclick: () => { this.adding = true; this.draw(); this.focus('new:to'); } }, 'Добавить')),
-        this.adding && this.form('new', null),
-        todo.length || this.adding ? todo.map((x) => this.row(x, me)) : h('p', { className: 'muted s-empty' }, 'Всё отправлено.')),
-      total > 0 && h('section', { className: 'card send closed', 'aria-label': 'Закрыто' },
-        h('button', { type: 'button', className: 's-fold', 'data-key': 'done', 'aria-expanded': String(showDone), onclick: () => { this.showDone = !showDone; this.draw(); } },
-          h('span', { className: 's-arrow' }, '›'), 'Закрыто ', h('small', {}, total)),
-        showDone && done.map((x) => this.row(x, me))),
-      h('p', { className: 'muted small me' }, `Ты здесь: ${me}. `,
-        h('button', { type: 'button', className: 'link small', onclick: () => { this.setMe(''); this.draw(); } }, 'Сменить')),
+      h('div', { className: `s-work${wide ? ' wide' : ''}` },
+        (wide || !inside) && this.list(todo, done, total, me, x),
+        (wide || inside) && (this.adding ? this.form('new', null) : !x ? this.nothing()
+          : this.forms.has(x.id) ? this.form(x.id, x) : this.pane(x))),
     ];
   }
 
-  focus(key) {
-    const el = [...this.root.querySelectorAll('[data-key]')].find((x) => x.dataset.key === key);
-    if (el) el.focus();
+  list(todo, done, total, me, x) {
+    const rows = (part) => part.map((i) => this.row(i, me, !this.adding && i === x));
+    return h('section', { className: 's-list', 'aria-label': 'Список задач', 'data-scroll': 'list' },
+      h('div', { className: 's-top' }, h('h2', {}, 'Задачи'),
+        h('button', { type: 'button', className: 'small s-new', 'data-key': 'add', onclick: () => this.add() }, icon('plus'), 'Новая')),
+      Object.entries(KINDS).map(([kind, { name }]) => {
+        const part = todo.filter((i) => kindOf(i) === KINDS[kind]);
+        return part.length > 0 && [h('h3', { className: 's-group' }, icon(kind), name, h('small', {}, part.length)), rows(part)];
+      }),
+      !todo.length && h('p', { className: 'muted s-empty' }, 'Открытых задач нет.'),
+      total > 0 && h('button', { type: 'button', className: 's-group s-fold', 'data-key': 'done', 'aria-expanded': String(this.showDone), onclick: () => { this.showDone = !this.showDone; this.draw(); } },
+        icon('fold'), 'Закрыто', h('small', {}, total)),
+      this.showDone && rows(done),
+      this.whoami(me));
   }
 
-  act(op) {
-    try {
-      this.board.push(this.me(), op);
-      return true;
-    } catch (e) {
-      this.note(`Браузер не дал сохранить: ${e.message}`);
-      return false;
-    }
+  nothing() {
+    return h('section', { className: 's-pane s-none' }, icon('check'), h('b', {}, 'Всё закрыто'),
+      h('span', { className: 'muted' }, 'Новая задача появится здесь.'));
   }
 
-  // Комментарий из поля. Не дал браузер сохранить: текст остаётся в поле.
-  say(x) {
-    const text = (this.drafts.get(x.id) || '').trim();
-    if (!text) return true;
-    this.drafts.delete(x.id);
-    if (this.act({ op: 'msg', item: x.id, text })) return true;
-    this.drafts.set(x.id, text);
-    this.draw();
-    return false;
+  // Форма новой задачи.
+  add() {
+    const wasList = !this.inside();
+    if (!this.wide.matches) this.open = null;
+    this.adding = true;
+    this.enter(wasList);
+    this.focus('new:to');
   }
 
-  // Закрывает с недописанным комментарием: он уходит вместе с отметкой.
+  // Закрывает с недописанным комментарием: он уходит вместе с отметкой. Вместо вопроса «точно?» кнопка «Вернуть».
   toggle(x) {
-    if (this.say(x)) this.act({ op: x.col === 'done' ? 'open' : 'close', item: x.id });
+    const f = this.forms.get(x.id);
+    if (f && differ(f, f.from).length) {
+      f.error = 'Сначала сохрани правку или отмени её.';
+      this.go(x.id);
+      this.root.querySelector('.s-form .alert').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const now = performance.now(); // двойной щелчок: на месте закрытой уже стоит соседняя, её не трогаем
+    if (now - (this.toggled || -1e9) < 600) return;
+    if (!this.say(x)) return;
+    this.toggled = now;
+    this.forms.delete(x.id);
+    const closing = x.col !== 'done';
+    const rest = groups(this.board.items());
+    const at = rest.findIndex((i) => i.id === x.id);
+    const mine = this.open === x.id;
+    if (!this.act({ op: closing ? 'close' : 'open', item: x.id })) return;
+    this.toast.hidden = true;
+    if (!closing) return;
+    const near = (rest[at + 1] || rest[at - 1] || {}).id || null;
+    if (mine && !this.wide.matches) this.back();
+    else if (mine) { // дальше открыта соседняя
+      this.open = near;
+      this.auto = true;
+      this.draw();
+    }
+    if (document.activeElement === document.body) this.focus(`head:${near}`); // с клавиатуры: место в списке не теряется
+    this.offer(`Закрыто: ${x.text}`, () => {
+      if (mine && this.wide.matches) this.open = x.id;
+      this.act({ op: 'open', item: x.id });
+    });
   }
 
-  row(x, me) {
+  // Плашка внизу на несколько секунд с кнопкой «Вернуть».
+  offer(text, undo) {
+    clearTimeout(this.timer);
+    this.toast.replaceChildren(h('span', {}, text), h('button', { type: 'button', onclick: () => { this.toast.hidden = true; undo(); } }, 'Вернуть'));
+    this.toast.hidden = false;
+    const hide = () => { // пока на плашке курсор или фокус, не убираем
+      if (this.toast.matches(':hover, :focus-within')) this.timer = setTimeout(hide, 2000);
+      else this.toast.hidden = true;
+    };
+    this.timer = setTimeout(hide, 8000);
+  }
+
+  row(x, me, on) {
     const done = x.col === 'done';
-    const isOpen = this.open === x.id;
     const verb = done ? 'Вернуть в список' : 'Закрыть задачу';
-    const stamp = x.waiting && this.board.problem === 'off' ? 'ждёт Мак'
-      : done && x.closed ? `закрыто: ${x.closed.by}, ${when(x.closed.at)}` : when(x.upd);
-    return h('article', { className: `s-item${isOpen ? ' on' : ''}${done ? ' done' : ''}`, 'data-item': x.id },
-      h('button', { type: 'button', className: 's-check', 'data-key': `check:${x.id}`, title: verb, 'aria-label': `${verb}: ${x.text}`, onclick: () => this.toggle(x) }, done && '✓'),
-      h('button', { type: 'button', className: 's-head', 'data-key': `head:${x.id}`, 'aria-expanded': String(isOpen), onclick: () => { this.open = isOpen ? null : x.id; this.draw(); } },
+    return h('article', { className: `s-item${on ? ' on' : ''}${done ? ' done' : ''}`, 'data-item': x.id },
+      h('button', { type: 'button', className: 's-check', 'data-key': `check:${x.id}`, title: verb, 'aria-label': `${verb}: ${x.text}`, onclick: () => this.toggle(x) }, icon('check')),
+      h('button', { type: 'button', className: 's-head', 'data-key': `head:${x.id}`, 'aria-current': on && 'true', onclick: () => this.go(x.id) },
         h('span', { className: 's-to' }, x.to || 'Кому не указано'),
-        h('span', { className: 's-text' }, x.text),
         h('span', { className: 's-meta' },
-          this.board.fresh(x, me) && h('i', { className: 'dot', title: 'Новое' }),
-          x.msgs.length > 0 && h('span', { title: 'Комментарии' }, `💬 ${x.msgs.length}`),
-          h('span', {}, stamp))),
-      isOpen && (this.forms.has(x.id) ? this.form(x.id, x) : this.inside(x, verb)));
+          this.marks(x, me)),
+        h('span', { className: 's-text' }, x.text)));
   }
 
-  // Раскрытая задача: описание, документы, комментарии.
-  inside(x, verb) {
-    const off = this.board.problem === 'off';
-    return h('div', { className: 's-body' },
-      x.about && h('div', { className: 's-about' }, linked(x.about)),
-      x.links.length > 0 && h('div', { className: 's-docs' }, x.links.map((u) => h('a', { href: u, target: '_blank', rel: 'noopener noreferrer', title: u }, `📄 ${linkName(u)}`))),
-      x.msgs.map((m) => h('div', { className: 'msg' }, h('b', {}, m.by), h('time', {}, when(m.at)),
-        m.waiting && off && h('span', { className: 'wait' }, ' уйдёт, когда Мак включится'), h('div', { className: 'msg-text' }, linked(m.text)))),
-      h('form', { className: 'reply', onsubmit: (e) => { e.preventDefault(); this.say(x); } },
-        h('textarea', {
-          rows: 1, placeholder: 'Комментарий', 'aria-label': 'Комментарий', maxLength: MAX, 'data-key': `re:${x.id}`, value: this.drafts.get(x.id) || '',
-          oninput: (e) => this.drafts.set(x.id, e.target.value),
-          onkeydown: (e) => { // Enter отправляет, Shift+Enter переносит строку
-            if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-            e.preventDefault();
-            e.target.form.requestSubmit();
-          },
-        }), h('button', { 'data-key': `say:${x.id}` }, 'Написать')),
-      h('div', { className: 's-acts' },
-        h('button', { type: 'button', className: x.col === 'done' ? 'small' : 'small primary', 'data-key': `close:${x.id}`, onclick: () => this.toggle(x) }, verb),
-        h('button', { type: 'button', className: 'link small', 'data-key': `edit:${x.id}`, onclick: () => {
-          this.forms.set(x.id, { ...asForm(x), from: asForm(x) });
-          this.draw();
-          this.focus(`${x.id}:text`);
-        } }, 'Изменить'),
-        h('button', { type: 'button', className: 'link small danger-text', 'data-key': `del:${x.id}`, onclick: () => {
-          if (!confirm(`Удалить «${x.text.slice(0, 80)}»?`)) return;
-          this.drafts.delete(x.id);
-          this.act({ op: 'del', item: x.id });
-        } }, 'Удалить')));
+  // Выбранная задача: кому, что, описание, документы, комментарии.
+  pane(x) {
+    const done = x.col === 'done';
+    const tool = (key, name, label, onclick) => h('button', { type: 'button', className: 's-tool', 'data-key': `${key}:${x.id}`, title: label, 'aria-label': label, onclick }, icon(name));
+    return h('section', { className: 's-pane', 'aria-label': x.text },
+      this.backButton(),
+      h('header', { className: 's-bar' }, avatar(x.to || '?'),
+        h('div', { className: 's-whom' }, h('b', {}, x.to || 'Кому не указано'), h('span', {}, kindOf(x).name)),
+        h('div', { className: 's-tools' },
+          tool('edit', 'edit', 'Изменить', () => {
+            this.forms.set(x.id, { ...asForm(x), from: asForm(x) });
+            this.draw();
+            this.focus(`${x.id}:text`);
+          }),
+          tool('del', 'trash', 'Удалить', () => {
+            if (!confirm(`Удалить «${x.text.slice(0, 80)}»?`)) return;
+            this.drafts.delete(x.id);
+            this.act({ op: 'del', item: x.id });
+          }),
+          h('button', { type: 'button', className: done ? 'small' : 'small primary', 'data-key': `close:${x.id}`, onclick: () => this.toggle(x) }, !done && icon('check'), done ? 'Вернуть' : 'Закрыть'))),
+      h('div', { className: 's-body', 'data-scroll': `pane:${x.id}` },
+        h('h2', { className: 's-title' }, x.text),
+        h('p', { className: 's-when' }, done && x.closed ? `Закрыто: ${x.closed.by}, ${when(x.closed.at)}` : `${x.by}, ${when(x.at)}`),
+        x.about && h('div', { className: 's-about' }, linked(x.about)),
+        x.links.length > 0 && h('div', { className: 's-docs' }, x.links.map((u) => this.doc(u))),
+        this.comments(x)),
+      this.reply(x, kindOf(x).say));
+  }
+
+  doc(url) {
+    const { name, ext, from } = linkInfo(url);
+    return h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: url },
+      h('span', { className: 's-ext', 'data-ext': ext.slice(0, 3) }, ext || icon('link')),
+      h('span', { className: 's-file' }, h('b', {}, name), h('span', {}, from)), icon('out'));
   }
 
   // Одна форма на новую задачу (id 'new', x нет) и на правку.
   form(id, x) {
     if (!this.forms.has(id)) {
-      const empty = { to: '', text: '', about: '', links: '' };
-      this.forms.set(id, { ...empty, from: empty });
+      this.forms.set(id, { ...EMPTY, from: EMPTY });
     }
     const f = this.forms.get(id);
+    const names = KINDS[f.kind];
     const close = () => {
       this.forms.delete(id);
-      if (!x) this.adding = false;
+      if (x) return;
+      if (this.wide.matches) this.adding = false;
+      else this.back();
     };
     const save = (e) => {
       e.preventDefault();
@@ -269,31 +241,38 @@ export class Todo {
         const mine = differ(f, f.from);
         const now = asForm(x);
         const clash = differ(now, f.from).filter((k) => mine.includes(k) && now[k].trim() !== f[k].trim());
-        if (clash.length && !confirm(`Пока ты правил, это уже поменяли: «${clash.map((k) => now[k]).join('. ')}». Заменить твоим?`)) return;
+        if (clash.length && !confirm(`Пока ты правил, это уже поменяли: «${clash.map((k) => (k === 'kind' ? KINDS[now.kind].name : now[k])).join('. ')}». Заменить твоим?`)) return;
         op = { op: 'edit', item: id, ...Object.fromEntries(mine.map((k) => [k, got[k]])) };
         if (!mine.length) {
           close();
           return this.draw();
         }
       }
-      close();
-      if (!this.act(op)) {
-        this.forms.set(id, f);
-        if (!x) this.adding = true;
-        this.draw();
+      const done = this.act(op);
+      if (done) {
+        close();
+        if (!x && this.wide.matches) {
+          this.open = done.id;
+          this.auto = false;
+        }
       }
+      this.draw();
     };
     const field = (key, label, tag, props) => h('label', { className: 'field' }, h('span', { className: 'label' }, label),
       h(tag, { ...props, 'data-key': `${id}:${key}`, value: f[key], oninput: (e) => { f[key] = e.target.value; } }));
-    return h('form', { className: 's-form', onsubmit: save, noValidate: true },
-      h('div', { className: 's-pair' },
-        field('to', 'Кому', 'input', { maxLength: LINE, autocomplete: 'off' }),
-        field('text', 'Что отправить', 'input', { maxLength: LINE, autocomplete: 'off' })),
-      field('about', 'Описание', 'textarea', { rows: 3, maxLength: MAX }),
-      field('links', 'Ссылки на документы, каждая с новой строки', 'textarea', { rows: 2, maxLength: 20000 }),
-      f.error && h('div', { className: 'alert error', role: 'alert' }, f.error),
-      h('div', { className: 's-acts' },
-        h('button', { className: 'small primary', 'data-key': `${id}:save` }, x ? 'Сохранить' : 'Добавить'),
-        h('button', { type: 'button', className: 'small ghost', 'data-key': `${id}:cancel`, onclick: () => { close(); this.draw(); } }, 'Отмена')));
+    return h('form', { className: 's-pane s-form', onsubmit: save, noValidate: true, 'aria-label': x ? 'Правка задачи' : 'Новая задача' },
+      this.backButton(),
+      h('div', { className: 's-body', 'data-scroll': `form:${id}` },
+        h('h2', { className: 's-title' }, x ? 'Правка задачи' : 'Новая задача'),
+        h('div', { className: 'seg', role: 'radiogroup', 'aria-label': 'Что сделать' }, Object.entries(KINDS).map(([kind, { name }]) =>
+          h('label', {}, h('input', { type: 'radio', name: `kind-${id}`, 'data-key': `${id}:${kind}`, checked: f.kind === kind, onchange: () => { f.kind = kind; f.error = ''; this.draw(); } }), h('span', {}, name)))),
+        field('to', names.to, 'input', { maxLength: LINE, autocomplete: 'off' }),
+        field('text', names.text, 'input', { maxLength: LINE, autocomplete: 'off' }),
+        field('about', 'Описание', 'textarea', { rows: 4, maxLength: MAX }),
+        field('links', 'Ссылки на документы, каждая с новой строки', 'textarea', { rows: 2, maxLength: 20000 }),
+        f.error && h('div', { className: 'alert error', role: 'alert' }, f.error),
+        h('div', { className: 's-acts' },
+          h('button', { className: 'primary', 'data-key': `${id}:save` }, x ? 'Сохранить' : 'Добавить'),
+          h('button', { type: 'button', className: 'ghost', 'data-key': `${id}:cancel`, onclick: () => { close(); this.draw(); } }, 'Отмена'))));
   }
 }

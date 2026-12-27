@@ -16,7 +16,8 @@
     <div class="brand"><img src="icon.svg" alt="" width="26" height="26"><span>Рекордер</span></div>
     <nav class="tabs" role="tablist" aria-label="Разделы">
       <button type="button" role="tab" data-tab="rec">Запись<i id="recDot" class="rec-on" hidden></i></button>
-      <button type="button" role="tab" data-tab="todo">Отправить<span id="todoCount" class="count" hidden></span></button>
+      <button type="button" role="tab" data-tab="todo">Задачи<span id="todoCount" class="count" hidden></span></button>
+      <button type="button" role="tab" data-tab="ask">Вопросы<span id="askCount" class="count" hidden></span></button>
       <button type="button" role="tab" data-tab="lib">Записи</button>
     </nav>
     <div class="top-actions">
@@ -29,7 +30,8 @@
     <section id="unsupported" class="card alert error" hidden></section>
     <button id="recWarn" class="alert error rec-warn" type="button" hidden></button>
 
-    <div class="panel" data-panel="todo" id="todo" hidden></div>
+    <div class="panel desk" data-panel="todo" id="todo" hidden></div>
+    <div class="panel desk" data-panel="ask" id="ask" hidden></div>
 
     <div class="panel" data-panel="rec">
     <section id="setup" class="card">
